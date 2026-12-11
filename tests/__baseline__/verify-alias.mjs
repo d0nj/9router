@@ -31,6 +31,7 @@ const ALIAS_TOKENS = [
   "awsq","awsquick","aws-quick","amazon-quick",
   "odg","opendesign","opendesign-go","dr","relay","deeprelay",
   "qc","qctp","qwencloud","qwen-cloud",
+  "gaip","google-ai-plan",
 ];
 
 // Sort idToAlias by key — runtime accesses by key, order is irrelevant (content-based)

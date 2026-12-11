@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 import {
   applyEnvFingerprint,
   applyFingerprintTools,
-  applyEnvFingerprint,
   concealFingerprintToolNames,
   appendMissingFingerprintTools,
   fingerprintToolKey,
