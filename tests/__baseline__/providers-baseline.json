@@ -225,7 +225,7 @@
     "tokenUrl": "https://copilot.tencent.com/v2/plugin/auth/token"
   },
   "codex": {
-    "baseUrl": "https://api.openai.com/v1/responses",
+    "baseUrl": "https://chatgpt.com/backend-api/codex/responses",
     "format": "openai-responses",
     "forceStream": true,
     "cliVersion": "0.167.1",
@@ -235,8 +235,8 @@
       "resetCreditsUrl": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
       "resetCreditsConsumeUrl": "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume"
     },
-    "clientId": "dynamic_agent_client",
-    "tokenUrl": "https://auth.openai.com/api/accounts/oauth/token"
+    "clientId": "app_EMoamEEZ73f0CkXaXp7hrann",
+    "tokenUrl": "https://auth.openai.com/oauth/token"
   },
   "cohere": {
     "baseUrl": "https://api.cohere.ai/v1/chat/completions",
@@ -1573,5 +1573,13 @@
       "x-amzn-quick-atype": "ufg"
     },
     "tokenUrl": "https://oidc.us-east-1.amazonaws.com/token"
+  },
+  "chatgpt": {
+    "baseUrl": "https://api.openai.com/v1/responses",
+    "format": "openai-responses",
+    "forceStream": true,
+    "headers": {},
+    "clientId": "dynamic_agent_client",
+    "tokenUrl": "https://auth.openai.com/api/accounts/oauth/token"
   }
 }

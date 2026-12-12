@@ -60,6 +60,9 @@ export function selectConnectionsNeedingRefresh(connections, nowMs = Date.now())
       if (conn.providerSpecificData?.reauthRequired === true) continue;
       if (isChatGPTSharingConnection(conn)) continue;
     }
+    if (conn.provider === "chatgpt") {
+      if (conn.providerSpecificData?.reauthRequired === true) continue;
+    }
 
     const expiresAtMs = getCredentialExpiryMs(conn);
     if (expiresAtMs === null) continue;

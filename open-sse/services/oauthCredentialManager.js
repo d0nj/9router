@@ -84,8 +84,10 @@ export function mergeRefreshedCredentials(provider, currentCredentials, refreshe
   const refreshToken = refreshedCredentials.refreshToken ?? currentCredentials?.refreshToken;
   if (refreshToken) next.refreshToken = refreshToken;
 
-  const idToken = refreshedCredentials.idToken ?? currentCredentials?.idToken;
-  if (idToken) next.idToken = idToken;
+  if (provider !== "chatgpt") {
+    const idToken = refreshedCredentials.idToken ?? currentCredentials?.idToken;
+    if (idToken) next.idToken = idToken;
+  }
 
   if (refreshedCredentials.expiresIn) {
     next.expiresIn = refreshedCredentials.expiresIn;
@@ -96,10 +98,20 @@ export function mergeRefreshedCredentials(provider, currentCredentials, refreshe
 
   if (refreshedCredentials.projectId) next.projectId = refreshedCredentials.projectId;
 
-  if (provider === "codex") {
+  if (provider === "codex" || provider === "chatgpt") {
     const currentPs = currentCredentials?.providerSpecificData || {};
     const refreshedPs = refreshedCredentials.providerSpecificData || {};
     const mergedPs = mergeProviderSpecificData(currentPs, refreshedPs);
+    if (provider === "chatgpt") {
+      const scopes = Array.isArray(refreshedCredentials.scopes)
+        ? refreshedCredentials.scopes
+        : Array.isArray(refreshedPs.scopes)
+          ? refreshedPs.scopes
+          : currentPs.scopes;
+      if (currentPs.clientId) mergedPs.clientId = currentPs.clientId;
+      if (currentPs.authMethod) mergedPs.authMethod = currentPs.authMethod;
+      if (scopes !== undefined) mergedPs.scopes = scopes;
+    }
     mergedPs.reauthRequired = undefined;
     next.providerSpecificData = mergedPs;
   } else if (refreshedCredentials.providerSpecificData) {
@@ -138,7 +150,7 @@ function getRefreshLockKey(provider, credentials) {
     credentials?.refreshToken?.slice?.(-16) ||
     "default";
   const baseKey = `${provider}:${stableId}`;
-  if (provider !== "codex" || !credentials?.refreshToken) return baseKey;
+  if ((provider !== "codex" && provider !== "chatgpt") || !credentials?.refreshToken) return baseKey;
   const tokenFingerprint = createHash("sha256")
     .update(String(credentials.refreshToken))
     .digest("hex")

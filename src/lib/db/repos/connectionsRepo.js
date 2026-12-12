@@ -155,7 +155,7 @@ export async function createProviderConnection(data) {
       : all.length;
 
     let existing = null;
-    if (data.provider === "codex" && data.authType === "oauth") {
+    if ((data.provider === "codex" || data.provider === "chatgpt") && data.authType === "oauth") {
       const incomingClientId = data.providerSpecificData?.clientId;
       existing = incomingClientId
         ? all.find(c => c.authType === "oauth" && c.providerSpecificData?.clientId === incomingClientId) || null

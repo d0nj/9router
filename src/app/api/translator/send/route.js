@@ -3,7 +3,7 @@ import { getExecutor } from "open-sse/index.js";
 import { PROVIDER_OAUTH } from "open-sse/config/providers.js";
 import { isChatGPTSharingConnection, isReauthRequiredConnection } from "open-sse/shared/chatgptSharing.js";
 import { resolveLegacyEligibleConnectionIds } from "open-sse/shared/codexLegacyModels.js";
-import { refreshCodexAndPersist } from "@/sse/services/tokenRefresh.js";
+import { refreshCodexAndPersist, refreshChatGPTAndPersist } from "@/sse/services/tokenRefresh.js";
 
 async function persistRefreshedCredentials(connection, newCredentials) {
   const updateData = {};
@@ -50,7 +50,9 @@ export async function POST(request) {
       : null;
     const eligibleConnections = provider === "codex"
       ? connections.filter(c => c.isActive !== false && !isReauthRequiredConnection(c) && !isChatGPTSharingConnection(c) && legacyEligibleIds.has(c.id || c.connectionId))
-      : connections.filter(c => c.isActive !== false);
+      : provider === "chatgpt"
+        ? connections.filter(c => c.isActive !== false && isChatGPTSharingConnection(c) && !isReauthRequiredConnection(c))
+        : connections.filter(c => c.isActive !== false);
     const connection = eligibleConnections[0];
     if (!connection) {
       return Response.json({ success: false, error: `No active connection for provider: ${provider}` }, { status: 400 });
@@ -77,6 +79,12 @@ export async function POST(request) {
     if (response.status === 401 || response.status === 403) {
       if (provider === "codex") {
         const result = await refreshCodexAndPersist(connection);
+        if (result.success && result.credentials?.accessToken) {
+          Object.assign(credentials, result.credentials);
+          ({ response } = await executor.execute({ model, body, stream, credentials }));
+        }
+      } else if (provider === "chatgpt") {
+        const result = await refreshChatGPTAndPersist(connection);
         if (result.success && result.credentials?.accessToken) {
           Object.assign(credentials, result.credentials);
           ({ response } = await executor.execute({ model, body, stream, credentials }));

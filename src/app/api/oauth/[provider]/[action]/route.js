@@ -44,9 +44,11 @@ import {
   clearXiaomiMimoSession,
 } from "@/lib/oauth/utils/server";
 import { detectIdeInstalled } from "@/lib/oauth/utils/ideDetect";
-import { generatePKCE } from "@/lib/oauth/utils/pkce";
+import { generatePKCE, generateState } from "@/lib/oauth/utils/pkce";
 import { registerCodexAttempt, getCodexAttempt, claimCodexAttempt, completeCodexAttempt, failCodexAttempt, cancelCodexAttempt } from "@/lib/oauth/utils/codexAttempts";
+import { registerChatGPTAttempt, getChatGPTAttempt, claimChatGPTAttempt, completeChatGPTAttempt, failChatGPTAttempt, cancelChatGPTAttempt, getOrCreateChatGPTHostId } from "@/lib/oauth/utils/chatgptAttempts";
 import { startCodexLoopback } from "@/lib/oauth/utils/server";
+import { startChatGPTLoopback } from "@/lib/oauth/utils/server";
 import { ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 
 async function completeXaiManualCode(code, state) {
@@ -123,6 +125,50 @@ export async function GET(request, { params }) {
     const { searchParams } = new URL(request.url);
 
     if (action === "authorize") {
+      if (provider === "chatgpt") {
+        const reconnectId = searchParams.get("connectionId") || searchParams.get("reconnectConnectionId");
+        let savedClientId;
+        let email;
+        let connectionId;
+        if (reconnectId) {
+          const existing = await getProviderConnectionById(String(reconnectId));
+          if (!existing || existing.provider !== "chatgpt") {
+            return NextResponse.json({ error: "Connection to reconnect not found for this provider" }, { status: 404 });
+          }
+          connectionId = existing.id;
+          savedClientId = existing.providerSpecificData?.clientId || undefined;
+          email = existing.email || undefined;
+        }
+        const hostId = await getOrCreateChatGPTHostId();
+        const { codeVerifier, codeChallenge, state } = generatePKCE();
+        const nonce = generateState();
+        const loopback = await startChatGPTLoopback(state);
+        const redirectUri = loopback.redirectUri;
+        registerChatGPTAttempt({
+          state,
+          codeVerifier,
+          redirectUri,
+          nonce,
+          hostId,
+          clientId: savedClientId,
+          email,
+          connectionId,
+          phase: "pending",
+          createdAt: Date.now(),
+          loopback,
+          result: {},
+        });
+        const { default: chatgptProvider } = await import("@/lib/oauth/providers/chatgpt");
+        const authUrl = chatgptProvider.buildAuthUrl(chatgptProvider.config, redirectUri, state, codeChallenge, { nonce, hostId, savedClientId, email });
+        return NextResponse.json({
+          authUrl,
+          state,
+          redirectUri,
+          flowType: "authorization_code_pkce",
+          callbackPath: "/auth/callback",
+          ...(connectionId ? { connectionId } : {}),
+        });
+      }
       if (provider === "codex") {
         const reconnectId = searchParams.get("connectionId") || searchParams.get("reconnectConnectionId");
         let connectionId;
@@ -204,6 +250,9 @@ export async function GET(request, { params }) {
       const state = searchParams.get("state");
       const codeVerifier = searchParams.get("code_verifier");
       const redirectUri = searchParams.get("redirect_uri");
+      if (provider === "chatgpt") {
+        return NextResponse.json({ error: "deprecated: use Sign in with ChatGPT" }, { status: 410 });
+      }
       if (provider === "codex") {
         return NextResponse.json({ error: "deprecated: use Codex sign-in" }, { status: 410 });
       }
@@ -255,6 +304,15 @@ export async function GET(request, { params }) {
       if (!state) {
         return NextResponse.json({ error: "Missing state" }, { status: 400 });
       }
+      if (provider === "chatgpt") {
+        const attempt = getChatGPTAttempt(state);
+        if (!attempt) return NextResponse.json({ status: "unknown" });
+        return NextResponse.json({
+          status: attempt.phase,
+          ...(attempt.phase === "done" ? { connectionId: attempt.result?.connectionId } : {}),
+          ...(attempt.phase === "error" ? { error: attempt.result?.error } : {}),
+        });
+      }
       if (provider === "codex") {
         const attempt = getCodexAttempt(state);
         if (!attempt) return NextResponse.json({ status: "unknown" });
@@ -301,6 +359,7 @@ export async function GET(request, { params }) {
       else if (provider === "zed") stopZedProxy();
       else if (provider === "xai") stopXaiProxy();
       else if (provider === "awsquick") stopAwsQuickProxy();
+      else if (provider === "chatgpt") { const attemptState = searchParams.get("state"); if (attemptState) cancelChatGPTAttempt(attemptState); }
       else if (provider === "codex") { const attemptState = searchParams.get("state"); if (attemptState) cancelCodexAttempt(attemptState); }
       else if (provider === "xiaomi-mimo") stopXiaomiMimoProxy();
       else return NextResponse.json({ error: "Proxy only supported for codex/xai/awsquick/trae/windsurf/zed/xiaomi-mimo" }, { status: 400 });
@@ -457,17 +516,75 @@ export async function POST(request, { params }) {
     }
 
     if (action === "cancel-attempt") {
-      if (provider !== "codex") {
-        return NextResponse.json({ error: "cancel-attempt only supported for codex" }, { status: 400 });
+      if (provider !== "codex" && provider !== "chatgpt") {
+        return NextResponse.json({ error: "cancel-attempt only supported for codex/chatgpt" }, { status: 400 });
       }
       const attemptState = body?.state;
       if (!attemptState) return NextResponse.json({ error: "Missing state" }, { status: 400 });
-      cancelCodexAttempt(String(attemptState));
+      if (provider === "chatgpt") cancelChatGPTAttempt(String(attemptState));
+      else cancelCodexAttempt(String(attemptState));
       return NextResponse.json({ success: true });
     }
 
     if (action === "exchange") {
       const { code, redirectUri, codeVerifier, state, meta, systemId, reconnectConnectionId } = body;
+
+      if (provider === "chatgpt") {
+        let authCode = typeof code === "string" ? code.trim() : "";
+        let callbackClientId = body.client_id || body.clientId || undefined;
+        const bodyState = state ? String(state) : undefined;
+        let urlState;
+        if (authCode && (authCode.includes("://") || authCode.includes("?"))) {
+          try {
+            const parsed = new URL(authCode);
+            const callbackError = parsed.searchParams.get("error");
+            if (callbackError) throw new Error(parsed.searchParams.get("error_description") || callbackError);
+            if (parsed.searchParams.get("code")) authCode = parsed.searchParams.get("code");
+            callbackClientId = callbackClientId || parsed.searchParams.get("client_id") || undefined;
+            urlState = parsed.searchParams.get("state") || undefined;
+          } catch (err) {
+            if (!(err instanceof TypeError)) throw err;
+          }
+        }
+        if (bodyState && urlState && bodyState !== urlState) {
+          return NextResponse.json({ error: "This URL belongs to a different sign-in" }, { status: 400 });
+        }
+        const attemptState = urlState || bodyState;
+        if (!attemptState) return NextResponse.json({ error: "Missing state" }, { status: 400 });
+        if (!authCode) return NextResponse.json({ error: "Missing authorization code" }, { status: 400 });
+        const existingAttempt = getChatGPTAttempt(String(attemptState));
+        if (!existingAttempt) return NextResponse.json({ error: "ChatGPT sign-in attempt not found; restart the sign-in" }, { status: 400 });
+        const claimed = claimChatGPTAttempt(String(attemptState));
+        if (!claimed) return NextResponse.json({ error: "OAuth callback already received" }, { status: 409 });
+        const bodyConnectionId = body.connectionId || body.reconnectConnectionId || reconnectConnectionId || undefined;
+        if (bodyConnectionId && String(bodyConnectionId) !== String(claimed.connectionId || "")) {
+          const error = "Reconnect target does not match this sign-in attempt; restart the sign-in";
+          failChatGPTAttempt(String(attemptState), error);
+          return NextResponse.json({ error }, { status: 400 });
+        }
+        if (callbackClientId && claimed.clientId && String(callbackClientId) !== String(claimed.clientId)) {
+          const error = "ChatGPT returned a different client than this connection. Connect again.";
+          failChatGPTAttempt(String(attemptState), error);
+          return NextResponse.json({ error }, { status: 400 });
+        }
+        try {
+          const { completeChatGPTSignIn } = await import("@/lib/oauth/providers/chatgpt");
+          const { connection } = await completeChatGPTSignIn({ code: authCode, callbackClientId, attempt: claimed });
+          completeChatGPTAttempt(String(attemptState), connection.id);
+          return NextResponse.json({
+            success: true,
+            connection: {
+              id: connection.id,
+              provider: connection.provider,
+              email: connection.email,
+              displayName: connection.displayName,
+            },
+          });
+        } catch (err) {
+          failChatGPTAttempt(String(attemptState), err.message);
+          throw err;
+        }
+      }
 
       if (provider === "codex") {
         let authCode = typeof code === "string" ? code.trim() : "";
@@ -614,7 +731,7 @@ export async function POST(request, { params }) {
       }
 
       // Detect if "code" is actually a raw JWT access token (starts with eyJ)
-      if (provider !== "awsquick" && provider !== "codex" && code && code.startsWith("eyJ") && code.includes(".")) {
+      if (provider !== "awsquick" && provider !== "codex" && provider !== "chatgpt" && code && code.startsWith("eyJ") && code.includes(".")) {
         const { extractCodexAccountInfo } = await import("@/lib/oauth/providers");
         const info = extractCodexAccountInfo(code);
 

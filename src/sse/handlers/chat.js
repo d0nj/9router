@@ -25,7 +25,7 @@ import { detectFormatByEndpoint } from "open-sse/translator/formats.js";
 import { withProviderThinking } from "open-sse/translator/concerns/thinkingUnified.js";
 import { resolveSessionIdentity } from "open-sse/utils/sessionManager.js";
 import * as log from "../utils/logger.js";
-import { updateProviderCredentials, checkAndRefreshToken, persistCodexCredentials } from "../services/tokenRefresh.js";
+import { updateProviderCredentials, checkAndRefreshToken, persistCodexCredentials, persistChatGPTCredentials } from "../services/tokenRefresh.js";
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
@@ -314,9 +314,9 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
     // Account selection shown in the unified "▶" line (acc:...)
     const refreshedCredentials = await checkAndRefreshToken(provider, credentials);
-    if (provider === "codex" && refreshedCredentials?.providerSpecificData?.reauthRequired === true) {
+    if ((provider === "codex" || provider === "chatgpt") && refreshedCredentials?.providerSpecificData?.reauthRequired === true) {
       excludeConnectionIds.add(credentials.connectionId);
-      lastError = "Codex connection requires re-authentication";
+      lastError = provider === "chatgpt" ? "ChatGPT connection requires re-authentication" : "Codex connection requires re-authentication";
       lastStatus = HTTP_STATUS.UNAUTHORIZED;
       continue;
     }
@@ -331,12 +331,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       }
     }
 
-    const codexConnectionId = credentials.connectionId || refreshedCredentials.connectionId || refreshedCredentials.id || null;
-    let codexGeneration = refreshedCredentials.lastRefreshAt ?? null;
-    let codexSnapshot = {
+    const guardedConnectionId = credentials.connectionId || refreshedCredentials.connectionId || refreshedCredentials.id || null;
+    let guardedGeneration = refreshedCredentials.lastRefreshAt ?? null;
+    let guardedSnapshot = {
       ...refreshedCredentials,
-      connectionId: codexConnectionId,
-      id: codexConnectionId,
+      connectionId: guardedConnectionId,
+      id: guardedConnectionId,
       providerSpecificData: { ...(refreshedCredentials.providerSpecificData || {}) },
     };
 
@@ -374,7 +374,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       providerOverrides: (chatSettings.providerOverrides || {})[provider] || null,
       // Detect source format by endpoint + body
       sourceFormatOverride: request?.url ? detectFormatByEndpoint(new URL(request.url).pathname, body) : null,
-      onBeforeCredentialsRefresh: provider === "codex" ? async (creds) => {
+      onBeforeCredentialsRefresh: (provider === "codex" || provider === "chatgpt") ? async (creds) => {
         const connectionId = creds?.connectionId || credentials.connectionId;
         if (!connectionId) return null;
         const latest = await getProviderConnectionById(connectionId).catch(() => null);
@@ -383,9 +383,9 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         const credsMs = Date.parse(creds?.lastRefreshAt || "");
         const dbNewer = Number.isFinite(latestMs) && (!Number.isFinite(credsMs) || latestMs > credsMs);
         if (dbNewer && latest.refreshToken && latest.refreshToken !== creds?.refreshToken) {
-          codexGeneration = latest.lastRefreshAt ?? null;
-          codexSnapshot = {
-            ...codexSnapshot,
+          guardedGeneration = latest.lastRefreshAt ?? null;
+          guardedSnapshot = {
+            ...guardedSnapshot,
             accessToken: latest.accessToken,
             refreshToken: latest.refreshToken,
             expiresAt: latest.expiresAt || latest.tokenExpiresAt,
@@ -405,8 +405,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         return null;
       } : undefined,
       onCredentialsRefreshed: async (newCreds) => {
-        if (provider === "codex") {
-          return persistCodexCredentials(codexConnectionId, newCreds, codexSnapshot, { expectedLastRefreshAt: codexGeneration });
+        if (provider === "codex" || provider === "chatgpt") {
+          return provider === "chatgpt"
+            ? persistChatGPTCredentials(guardedConnectionId, newCreds, guardedSnapshot, { expectedLastRefreshAt: guardedGeneration })
+            : persistCodexCredentials(guardedConnectionId, newCreds, guardedSnapshot, { expectedLastRefreshAt: guardedGeneration });
         }
         await updateProviderCredentials(credentials.connectionId, {
           ...newCreds,

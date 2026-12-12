@@ -6,6 +6,7 @@ import { extractCodexAccountInfo, fetchKiroProfileArn } from "../providerHelpers
 
 import claude from "./claude.js";
 import codex from "./codex.js";
+import chatgpt from "./chatgpt.js";
 import xai from "./xai.js";
 import grokCli from "./grok-cli.js";
 import muse from "./muse.js";
@@ -41,6 +42,7 @@ import opencodeConsole from "./opencode-console.js";
 const PROVIDERS = {
   claude,
   codex,
+  chatgpt,
   xai,
   "grok-cli": grokCli,
   muse,
@@ -115,7 +117,7 @@ export async function generateAuthData(providerName, redirectUri, meta) {
   // Zed: codeVerifier carries the encoded RSA private key (from prepareConfig), not a PKCE verifier.
   const codeVerifier = config.privateKeyVerifier || pkceVerifier;
 
-  const nonce = providerName === "codex" ? (meta?.nonce || generateState()) : undefined;
+  const nonce = providerName === "codex" || providerName === "chatgpt" ? (meta?.nonce || generateState()) : undefined;
   const buildMeta = nonce ? { ...(meta || {}), nonce } : meta;
 
   let authUrl;
@@ -156,7 +158,7 @@ export async function exchangeTokens(providerName, code, redirectUri, codeVerifi
     ? await provider.prepareConfig(provider.config, meta || {})
     : provider.config;
 
-  if (providerName === "codex") {
+  if (providerName === "codex" || providerName === "chatgpt") {
     const tokens = await provider.exchangeToken(config, code, redirectUri, codeVerifier, meta?.clientId);
     return provider.mapTokens(tokens, meta || {});
   }

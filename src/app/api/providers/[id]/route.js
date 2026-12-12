@@ -191,6 +191,21 @@ export async function DELETE(request, { params }) {
       }
     }
 
+    if (existing?.provider === "chatgpt" && psd.clientId && existing.refreshToken) {
+      try {
+        const revokeUrl = PROVIDER_OAUTH["chatgpt"]?.revokeUrl || "https://auth.openai.com/api/accounts/oauth/revoke";
+        const res = await fetch(revokeUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: existing.refreshToken, token_type_hint: "refresh_token", client_id: psd.clientId }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) console.log("[chatgpt revoke] status " + res.status);
+      } catch (err) {
+        console.log("[chatgpt revoke] failed: " + (err?.name || "error"));
+      }
+    }
+
     const deleted = await deleteProviderConnection(id);
     if (!deleted) {
       return NextResponse.json({ error: "Connection not found" }, { status: 404 });

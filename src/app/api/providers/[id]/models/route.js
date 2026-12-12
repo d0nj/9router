@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getProviderConnectionById, updateProviderConnection } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
-import { refreshGoogleToken, updateProviderCredentials, refreshCodexAndPersist } from "@/sse/services/tokenRefresh";
+import { refreshGoogleToken, updateProviderCredentials, refreshCodexAndPersist, refreshChatGPTAndPersist } from "@/sse/services/tokenRefresh";
 import { resolveOllamaLocalHost, PROVIDER_OAUTH } from "open-sse/config/providers.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
@@ -25,6 +25,7 @@ import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { isChatGPTSharingConnection } from "open-sse/shared/chatgptSharing.js";
 import { fetchLegacyCodexModels, primeLegacyCatalog, getLegacyAccountId } from "open-sse/shared/codexLegacyModels.js";
+import { fetchChatGPTModels, parseChatGPTModels, CHATGPT_FALLBACK_MODELS } from "open-sse/shared/chatgptModels.js";
 
 /**
  * Fill in what the provider omitted, in the field names the pickers already read.
@@ -275,6 +276,75 @@ const buildCodexModelsResolver = () => async (connection) => {
   return resolveLegacyCodexModelsForConnection(connection);
 };
 
+const normalizeChatGPTModelList = (models) => (Array.isArray(models) ? models : [])
+  .map((model) => (typeof model === "string"
+    ? { id: model, name: model }
+    : {
+        ...model,
+        id: model?.id || model?.slug || model?.model,
+        name: model?.name || model?.id || model?.slug || model?.model,
+      }))
+  .filter((model) => model.id);
+
+const resolveChatGPTModelsPayload = async (result) => {
+  if (result && typeof result === "object" && typeof result.json === "function" && typeof result.ok === "boolean") {
+    if (!result.ok) {
+      const error = new Error(`ChatGPT models request failed: ${result.status}`);
+      error.status = result.status;
+      throw error;
+    }
+    return normalizeChatGPTModelList(parseChatGPTModels(await result.json()));
+  }
+  if (Array.isArray(result)) return normalizeChatGPTModelList(result);
+  if (result?.models || result?.data) return normalizeChatGPTModelList(parseChatGPTModels(result));
+  return normalizeChatGPTModelList(parseChatGPTModels(result));
+};
+
+async function resolveChatGPTModelsForConnection(connection) {
+  const staticFallback = (warning) => ({
+    models: normalizeChatGPTModelList(CHATGPT_FALLBACK_MODELS),
+    warning,
+  });
+  try {
+    let models;
+    try {
+      models = await resolveChatGPTModelsPayload(await fetchChatGPTModels(connection.accessToken));
+    } catch (error) {
+      const status = error?.status ?? error?.statusCode;
+      if (!((status === 401 || status === 403) && connection.refreshToken)) throw error;
+      const result = await refreshChatGPTAndPersist(connection);
+      if (!result.success || !result.credentials?.accessToken) {
+        if (result.permanent) {
+          return staticFallback("ChatGPT sign-in expired; using fallback catalog.");
+        }
+        return staticFallback(`ChatGPT token refresh failed: ${result.error || "persist_failed"}`);
+      }
+      connection.accessToken = result.credentials.accessToken;
+      if (result.credentials.refreshToken) connection.refreshToken = result.credentials.refreshToken;
+      if (result.credentials.providerSpecificData) {
+        connection.providerSpecificData = { ...(connection.providerSpecificData || {}), ...result.credentials.providerSpecificData };
+      }
+      connection.lastRefreshAt = result.credentials.lastRefreshAt || connection.lastRefreshAt;
+      models = await resolveChatGPTModelsPayload(await fetchChatGPTModels(result.credentials.accessToken));
+    }
+    if (models?.length) return { models };
+    return staticFallback("ChatGPT returned no models; using fallback catalog.");
+  } catch (error) {
+    console.log("Failed to fetch ChatGPT models (falling back to static):", error.message);
+    return staticFallback("Failed to fetch ChatGPT models: " + error.message);
+  }
+}
+
+const buildChatGPTModelsResolver = () => async (connection) => {
+  if (!connection.accessToken) {
+    return { error: "No valid token found", status: 401 };
+  }
+  if (!isChatGPTSharingConnection(connection) || connection.providerSpecificData?.reauthRequired === true) {
+    return { error: "ChatGPT connection requires re-authentication", status: 401 };
+  }
+  return resolveChatGPTModelsForConnection(connection);
+};
+
 // Provider models endpoints configuration
 const PROVIDER_MODELS_CONFIG = {
   "muse": {
@@ -308,6 +378,9 @@ const PROVIDER_MODELS_CONFIG = {
   },
   codex: {
     customResolver: buildCodexModelsResolver()
+  },
+  chatgpt: {
+    customResolver: buildChatGPTModelsResolver()
   },
   antigravity: {
     // Live per-account catalog. fetchAvailableModels returns an object map

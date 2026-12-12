@@ -20,13 +20,14 @@ import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js";
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
-import { updateProviderCredentials, refreshCodexAndPersist } from "@/sse/services/tokenRefresh";
+import { updateProviderCredentials, refreshCodexAndPersist, refreshChatGPTAndPersist } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { isChatGPTSharingConnection } from "open-sse/shared/chatgptSharing.js";
 import { fetchLegacyCodexModels, primeLegacyCatalog, resolveLegacyCatalog, getLegacyAccountId } from "open-sse/shared/codexLegacyModels.js";
+import { fetchChatGPTModels, parseChatGPTModels } from "open-sse/shared/chatgptModels.js";
 
 // Qoder shares one live resolver across intl (qoder) and CN (qoder-cn); the
 // credentials carry the provider id so qoderModels picks the right region's
@@ -69,6 +70,28 @@ function comboSeatCapabilities(seat) {
   return getCapabilitiesForModel(ALIAS_TO_PROVIDER_ID[alias] || alias, model);
 }
 
+const normalizeChatGPTLiveModels = async (result) => {
+  const normalizeList = (models) => (Array.isArray(models) ? models : [])
+    .map((model) => (typeof model === "string"
+      ? { id: model, name: model }
+      : {
+          ...model,
+          id: model?.id || model?.slug || model?.model,
+          name: model?.name || model?.id || model?.slug || model?.model,
+        }))
+    .filter((model) => model.id);
+  if (result && typeof result === "object" && typeof result.json === "function" && typeof result.ok === "boolean") {
+    if (!result.ok) {
+      const error = new Error(`ChatGPT models request failed: ${result.status}`);
+      error.status = result.status;
+      throw error;
+    }
+    return normalizeList(parseChatGPTModels(await result.json()));
+  }
+  if (Array.isArray(result)) return normalizeList(result);
+  return normalizeList(parseChatGPTModels(result));
+};
+
 // Per-provider live model resolvers. Each receives a connection record and
 // returns { models: [{ id, name? }, ...] } | null on failure.
 // Adding a provider here makes /v1/models prefer the live catalog for it.
@@ -86,6 +109,27 @@ const LIVE_MODEL_RESOLVERS = {
       const models = await fetchLegacyCodexModels({ accessToken: result.credentials.accessToken, accountId: getLegacyAccountId(conn) });
       const catalog = models?.length ? primeLegacyCatalog(conn, models) : null;
       return catalog?.pickerModels?.length ? { models: catalog.pickerModels } : null;
+    } catch {
+      return null;
+    }
+  },
+  chatgpt: async (conn) => {
+    if (conn.providerSpecificData?.reauthRequired === true) return null;
+    if (!conn.accessToken) return null;
+    if (!isChatGPTSharingConnection(conn)) return null;
+    try {
+      const models = await normalizeChatGPTLiveModels(await fetchChatGPTModels(conn.accessToken));
+      if (models?.length) return { models };
+      return null;
+    } catch (error) {
+      const status = error?.status ?? error?.statusCode;
+      if (!((status === 401 || status === 403) && conn.refreshToken)) return null;
+    }
+    const result = await refreshChatGPTAndPersist(conn);
+    if (!result.success || !result.credentials?.accessToken) return null;
+    try {
+      const models = await normalizeChatGPTLiveModels(await fetchChatGPTModels(result.credentials.accessToken));
+      return models?.length ? { models } : null;
     } catch {
       return null;
     }
@@ -430,11 +474,14 @@ export async function buildModelsList(kindFilter, options = {}) {
 
   const activeConnectionByProvider = new Map();
   const isEligibleCodexConnection = (conn) => conn?.provider === "codex" && !isChatGPTSharingConnection(conn) && conn.providerSpecificData?.reauthRequired !== true;
+  const isEligibleChatGPTConnection = (conn) => conn?.provider === "chatgpt" && isChatGPTSharingConnection(conn) && conn.providerSpecificData?.reauthRequired !== true;
   for (const conn of connections) {
     const existing = activeConnectionByProvider.get(conn.provider);
     if (!existing) {
       activeConnectionByProvider.set(conn.provider, conn);
     } else if (conn.provider === "codex" && isEligibleCodexConnection(conn) && !isEligibleCodexConnection(existing)) {
+      activeConnectionByProvider.set(conn.provider, conn);
+    } else if (conn.provider === "chatgpt" && isEligibleChatGPTConnection(conn) && !isEligibleChatGPTConnection(existing)) {
       activeConnectionByProvider.set(conn.provider, conn);
     }
   }

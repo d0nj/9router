@@ -36,13 +36,22 @@ import { buildClineHeaders } from "@/shared/utils/clineAuth";
 import { hasWebIdentityProbe, fetchWebIdentity } from "open-sse/services/webIdentity.js";
 import { fetchLegacyCodexModels, getLegacyAccountId } from "open-sse/shared/codexLegacyModels.js";
 import { isChatGPTSharingConnection } from "open-sse/shared/chatgptSharing.js";
-import { refreshCodexAndPersist } from "@/sse/services/tokenRefresh.js";
+import { refreshCodexAndPersist, refreshChatGPTAndPersist } from "@/sse/services/tokenRefresh.js";
+import { fetchChatGPTModels, parseChatGPTModels } from "open-sse/shared/chatgptModels.js";
 
 // OAuth provider test endpoints
 const OAUTH_TEST_CONFIG = {
   claude: { checkExpiry: true, refreshable: true },
   codex: {
     url: "https://chatgpt.com/backend-api/codex/models",
+    method: "GET",
+    authHeader: "Authorization",
+    authPrefix: "Bearer ",
+    extraHeaders: { "Accept": "application/json" },
+    refreshable: true,
+  },
+  chatgpt: {
+    url: "https://api.openai.com/v1/models",
     method: "GET",
     authHeader: "Authorization",
     authPrefix: "Bearer ",
@@ -234,6 +243,28 @@ export function classifyOAuthProbeResult(res, config, bodyText = "") {
   return { valid: true, error: null, soft: false };
 }
 
+async function normalizeChatGPTProbeModels(result) {
+  const normalizeList = (models) => (Array.isArray(models) ? models : [])
+    .map((model) => (typeof model === "string"
+      ? { id: model, name: model }
+      : {
+          ...model,
+          id: model?.id || model?.slug || model?.model,
+          name: model?.name || model?.id || model?.slug || model?.model,
+        }))
+    .filter((model) => model.id);
+  if (result && typeof result === "object" && typeof result.json === "function" && typeof result.ok === "boolean") {
+    if (!result.ok) {
+      const error = new Error(`ChatGPT models request failed: ${result.status}`);
+      error.status = result.status;
+      throw error;
+    }
+    return normalizeList(parseChatGPTModels(await result.json()));
+  }
+  if (Array.isArray(result)) return normalizeList(result);
+  return normalizeList(parseChatGPTModels(result));
+}
+
 async function probeClineAccessToken(accessToken) {
   const res = await fetch("https://api.cline.bot/api/v1/users/me", {
     method: "GET",
@@ -317,6 +348,7 @@ async function refreshOAuthToken(connection) {
 
     if (
       provider === "codex" ||
+      provider === "chatgpt" ||
       provider === "google-ai-plan" ||
       provider === "grok-cli" ||
       provider === "xai" ||
@@ -440,6 +472,38 @@ async function testOAuthConnection(connection, effectiveProxy = null) {
       }
       if (result.permanent) {
         return { valid: false, error: "Codex connection requires re-authentication", refreshed: false, newTokens: null };
+      }
+      return { valid: false, error: initial.error, refreshed: false, newTokens: null };
+    }
+    return { valid: false, error: initial.error, refreshed: false, newTokens: null };
+  }
+
+  if (connection.provider === "chatgpt") {
+    if (!isChatGPTSharingConnection(connection) || connection.providerSpecificData?.reauthRequired === true) {
+      return { valid: false, error: "ChatGPT connection requires re-authentication", refreshed: false, newTokens: null };
+    }
+    const probeChatGPTModels = async (token) => {
+      try {
+        const models = await normalizeChatGPTProbeModels(await fetchChatGPTModels(token, { fetchImpl: (url, options) => fetchWithConnectionProxy(url, options, effectiveProxy) }));
+        if (models?.length) return { valid: true, error: null };
+        return { valid: false, error: "ChatGPT returned no models" };
+      } catch (err) {
+        const status = err?.status ?? err?.statusCode;
+        const message = status === 401 ? "Token invalid or revoked" : status === 403 ? "Access denied" : err?.message || "API returned error";
+        return { valid: false, error: message, status };
+      }
+    };
+    const initial = await probeChatGPTModels(connection.accessToken);
+    if (initial.valid) return { valid: true, error: null, refreshed: false, newTokens: null };
+    if ((initial.status === 401 || initial.status === 403) && connection.refreshToken) {
+      const result = await refreshChatGPTAndPersist(connection);
+      if (result.success && result.credentials?.accessToken) {
+        const retry = await probeChatGPTModels(result.credentials.accessToken);
+        if (retry.valid) return { valid: true, error: null, refreshed: true, newTokens: result.credentials };
+        return { valid: false, error: retry.error, refreshed: true, newTokens: result.credentials };
+      }
+      if (result.permanent) {
+        return { valid: false, error: "ChatGPT connection requires re-authentication", refreshed: false, newTokens: null };
       }
       return { valid: false, error: initial.error, refreshed: false, newTokens: null };
     }
@@ -1097,11 +1161,11 @@ export async function testSingleConnection(id) {
       : new Date().toISOString(),
   };
 
-  if (connection.provider !== "codex" && result.refreshed && result.newTokens) {
+  if (connection.provider !== "codex" && connection.provider !== "chatgpt" && result.refreshed && result.newTokens) {
     if (result.newTokens.accessToken) updateData.accessToken = result.newTokens.accessToken;
     if (result.newTokens.refreshToken) updateData.refreshToken = result.newTokens.refreshToken;
     if (result.newTokens.apiKey) updateData.apiKey = result.newTokens.apiKey;
-    if (result.newTokens.idToken && connection.provider !== "codex") updateData.idToken = result.newTokens.idToken;
+    if (result.newTokens.idToken && connection.provider !== "codex" && connection.provider !== "chatgpt") updateData.idToken = result.newTokens.idToken;
     if (result.newTokens.lastRefreshAt) updateData.lastRefreshAt = result.newTokens.lastRefreshAt;
     if (result.newTokens.expiresIn) updateData.expiresIn = result.newTokens.expiresIn;
     if (result.newTokens.expiresIn) {

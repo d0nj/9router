@@ -2,6 +2,7 @@ import http from "http";
 import { URL } from "url";
 import { TRAE_CONFIG, WINDSURF_CONFIG, ZED_HOSTED_CONFIG } from "../constants/oauth.js";
 import { claimCodexAttempt, completeCodexAttempt, failCodexAttempt, getCodexAttempt, clearCodexAttempt } from "./codexAttempts.js";
+import { claimChatGPTAttempt, completeChatGPTAttempt, failChatGPTAttempt } from "./chatgptAttempts.js";
 
 // Loopback origin guard for local callback proxies.
 // Legit OAuth redirects are top-level navigations (no `Origin` header); a cross-site
@@ -194,6 +195,80 @@ export function startCodexLoopback(expectedState, options = {}) {
         res.end(renderCodexResultPage(true, "You can close this window."));
       } catch (err) {
         failCodexAttempt(state, err.message);
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, err.message));
+      }
+    });
+    const handle = {
+      server,
+      port: null,
+      redirectUri: null,
+      close: () => {
+        if (closed) return;
+        closed = true;
+        try { if (server.listening) server.close(); } catch {}
+      },
+    };
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      handle.port = server.address().port;
+      handle.redirectUri = "http://127.0.0.1:" + handle.port + "/auth/callback";
+      resolve(handle);
+    });
+  });
+}
+
+
+export function startChatGPTLoopback(expectedState, options = {}) {
+  return new Promise((resolve, reject) => {
+    let closed = false;
+    const server = http.createServer(async (req, res) => {
+      if (!isLoopbackOrigin(req.headers.origin)) {
+        res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, "Cross-origin callback rejected"));
+        return;
+      }
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname !== "/auth/callback") {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      const state = url.searchParams.get("state");
+      if (!state || state !== expectedState) {
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, "Invalid OAuth state"));
+        return;
+      }
+      const errorParam = url.searchParams.get("error");
+      if (errorParam) {
+        const message = url.searchParams.get("error_description") || errorParam;
+        failChatGPTAttempt(expectedState, message);
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, message));
+        return;
+      }
+      const code = url.searchParams.get("code");
+      if (!code) {
+        failChatGPTAttempt(expectedState, "Missing authorization code");
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, "Missing authorization code"));
+        return;
+      }
+      const attempt = claimChatGPTAttempt(state);
+      if (!attempt) {
+        res.writeHead(409, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, "OAuth callback already received"));
+        return;
+      }
+      try {
+        const { completeChatGPTSignIn } = await import("../providers/chatgpt.js");
+        const { connection } = await completeChatGPTSignIn({ code, callbackClientId: url.searchParams.get("client_id") || undefined, attempt, jwks: options.jwks });
+        completeChatGPTAttempt(state, connection.id);
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(true, "You can close this window."));
+      } catch (err) {
+        failChatGPTAttempt(state, err.message);
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
         res.end(renderCodexResultPage(false, err.message));
       }

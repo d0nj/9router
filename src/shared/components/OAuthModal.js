@@ -161,6 +161,35 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     }
   }, [authData]);
 
+  const submitChatGPTCallback = useCallback(async (codeValue, stateValue, clientIdValue) => {
+    const expectedState = authData?.state || codexAttemptRef.current;
+    const attemptState = stateValue || expectedState;
+    if (stateValue && expectedState && stateValue !== expectedState) {
+      setError("This URL belongs to a different sign-in");
+      setStep("error");
+      return;
+    }
+    const clientId = clientIdValue || authData?.client_id || authData?.clientId;
+    try {
+      const res = await fetch("/api/oauth/chatgpt/exchange", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: codeValue,
+          state: attemptState,
+          ...(clientId ? { client_id: clientId } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setStep("success");
+      onSuccessRef.current?.();
+    } catch (err) {
+      setError(err.message);
+      setStep("error");
+    }
+  }, [authData]);
+
   // Poll for device code token
   const startPolling = useCallback(async (deviceCode, codeVerifier, interval, extraData, deadlineMs) => {
     pollingAbortRef.current = false;
@@ -248,6 +277,20 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     }).catch(() => {});
   }, []);
 
+  const cancelChatGPTAttempt = useCallback((attemptStateOverride) => {
+    if (provider !== "chatgpt") return;
+    const attemptState = attemptStateOverride || codexAttemptRef.current;
+    if (!attemptState) return;
+    if (!attemptStateOverride || codexAttemptRef.current === attemptStateOverride) {
+      codexAttemptRef.current = null;
+    }
+    fetch("/api/oauth/chatgpt/cancel-attempt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ state: attemptState }),
+    }).catch(() => {});
+  }, [provider]);
+
   // Trae/Windsurf/Zed proxy OAuth flow: dynamic-port local callback → auto exchange.
   const startProxyFlow = useCallback(async (providerId) => {
     callbackProcessedRef.current = false;
@@ -314,6 +357,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   const startOAuthFlow = async () => {
     if (!provider) return;
     const startGeneration = ++oauthStartGenerationRef.current;
+    cancelChatGPTAttempt();
     cancelCodexAttempt();
     callbackProcessedRef.current = false;
     setAwsquickOidcUrl(null);
@@ -425,6 +469,24 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         if (!res.ok) throw new Error(data.error);
         codexAttemptRef.current = data.state || null;
         setAuthData({ ...data, codexServerSide: true });
+        setStep("waiting");
+        popupRef.current = window.open(data.authUrl, "oauth_popup", "width=600,height=700");
+        if (!popupRef.current) setStep("input");
+        return;
+      }
+
+      if (provider === "chatgpt") {
+        const authorizeUrl = new URL("/api/oauth/chatgpt/authorize", window.location.origin);
+        if (reconnectConnectionId) authorizeUrl.searchParams.set("connectionId", reconnectConnectionId);
+        const res = await fetch(authorizeUrl.toString());
+        const data = await res.json();
+        if (startGeneration !== oauthStartGenerationRef.current || !isOpenRef.current) {
+          if (data?.state) cancelChatGPTAttempt(data.state);
+          return;
+        }
+        if (!res.ok) throw new Error(data.error);
+        codexAttemptRef.current = data.state || null;
+        setAuthData({ ...data, chatgptServerSide: true });
         setStep("waiting");
         popupRef.current = window.open(data.authUrl, "oauth_popup", "width=600,height=700");
         if (!popupRef.current) setStep("input");
@@ -586,23 +648,27 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     pollingAbortRef.current = true;
     openedRef.current = false;
     stopOwnedProxy();
+    cancelChatGPTAttempt();
     cancelCodexAttempt();
     flowRef.current = { proxyStarted: false, proxyProvider: null, stopSent: false };
-  }, [isOpen, provider, stopOwnedProxy, cancelCodexAttempt]);
+  }, [isOpen, provider, stopOwnedProxy, cancelCodexAttempt, cancelChatGPTAttempt]);
 
   useEffect(() => {
     return () => {
       oauthStartGenerationRef.current += 1;
       pollingAbortRef.current = true;
       stopOwnedProxy();
+      cancelChatGPTAttempt();
       cancelCodexAttempt();
     };
-  }, [stopOwnedProxy, cancelCodexAttempt]);
+  }, [stopOwnedProxy, cancelCodexAttempt, cancelChatGPTAttempt]);
 
   // Server-side proxy mode (codex/xai fixed-port + trae/windsurf dynamic-port):
   // poll status until the proxy auto-exchanges and saves the connection.
   useEffect(() => {
-    const pollProvider = authData?.codexServerSide
+    const pollProvider = authData?.chatgptServerSide
+      ? "chatgpt"
+      : authData?.codexServerSide
       ? "codex"
       : authData?.xaiServerSide
         ? "xai"
@@ -677,6 +743,13 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         return;
       }
 
+      if (provider === "chatgpt") {
+        if (!code && !token) return;
+        callbackProcessedRef.current = true;
+        await submitChatGPTCallback(code || token, state, data.client_id || data.clientId);
+        return;
+      }
+
       if (token || code) {
         callbackProcessedRef.current = true;
         await exchangeTokens(token || code, state);
@@ -738,7 +811,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       window.removeEventListener("storage", handleStorage);
       if (channel) channel.close();
     };
-  }, [authData, exchangeTokens, provider, submitCodexCallback]);
+  }, [authData, exchangeTokens, provider, submitCodexCallback, submitChatGPTCallback]);
 
   // Handle manual URL input
   const handleManualSubmit = async () => {
@@ -837,7 +910,29 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         return;
       }
 
-      if (provider !== "codex" && input.startsWith("eyJ") && input.includes(".")) {
+      if (provider === "chatgpt" && input) {
+        if (input.startsWith("eyJ")) throw new Error("Paste the full ChatGPT callback URL from your browser");
+        let codeValue = input;
+        let stateValue = authData?.state;
+        let clientIdValue = authData?.client_id || authData?.clientId;
+        if (input.includes("://") || input.includes("?")) {
+          const parsed = new URL(input);
+          const callbackError = parsed.searchParams.get("error");
+          if (callbackError) throw new Error(parsed.searchParams.get("error_description") || callbackError);
+          const pastedState = parsed.searchParams.get("state");
+          if (pastedState && authData?.state && pastedState !== authData.state) {
+            throw new Error("This URL belongs to a different sign-in");
+          }
+          codeValue = parsed.searchParams.get("code") || codeValue;
+          stateValue = pastedState || stateValue;
+          clientIdValue = parsed.searchParams.get("client_id") || clientIdValue;
+        }
+        if (!codeValue || codeValue.startsWith("eyJ")) throw new Error("Paste the full ChatGPT callback URL from your browser");
+        await submitChatGPTCallback(codeValue, stateValue, clientIdValue);
+        return;
+      }
+
+      if (provider !== "codex" && provider !== "chatgpt" && input.startsWith("eyJ") && input.includes(".")) {
         await exchangeTokens(input, null);
         return;
       }
@@ -885,19 +980,23 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   const handleClose = useCallback(() => {
     oauthStartGenerationRef.current += 1;
     stopOwnedProxy();
+    cancelChatGPTAttempt();
     cancelCodexAttempt();
     onCloseRef.current();
-  }, [stopOwnedProxy, cancelCodexAttempt]);
+  }, [stopOwnedProxy, cancelCodexAttempt, cancelChatGPTAttempt]);
 
   if (!provider || !providerInfo) return null;
   const isXaiProvider = provider === "xai";
   const isCodexProvider = provider === "codex";
+  const isChatGPTProvider = provider === "chatgpt";
   const isKimchiProvider = provider === "kimchi";
   const deviceLoginUrl = deviceData?.verification_uri_complete || deviceData?.verification_uri || "";
   const modalTitle = reconnectConnectionId
     ? `Reconnect ${providerInfo.name}`
     : isXaiProvider ? "Connect Grok Build OAuth" : `Connect ${providerInfo.name}`;
-  const manualPlaceholder = isCodexProvider
+  const manualPlaceholder = isChatGPTProvider
+    ? "http://127.0.0.1:.../auth/callback?code=...&state=..."
+    : isCodexProvider
     ? "http://127.0.0.1:.../auth/callback?code=...&state=..."
     : isXaiProvider
     ? "http://127.0.0.1:56121/callback?code=... or copied code"

@@ -1,3 +1,20 @@
+export const CHATGPT_NON_RETRYABLE_CODES = [
+  "subscription_sharing_usage_limit_exceeded",
+  "subscription_sharing_workplace_individual_usage_limit_exceeded",
+  "subscription_sharing_user_not_eligible",
+  "subscription_sharing_unsupported_capability",
+  "subscription_sharing_route_not_supported",
+  "subscription_sharing_invalid_user",
+  "chatpass_v2_scope_not_authorized",
+  "chatpass_v2_invalid_authorization_context",
+];
+
+export function containsNonRetryableSharingCode(text) {
+  if (!text) return false;
+  const value = typeof text === "string" ? text : String(text);
+  return CHATGPT_NON_RETRYABLE_CODES.some((code) => value.includes(code));
+}
+
 function resolveProviderSpecificData(conn) {
   if (!conn || typeof conn !== "object") return {};
   if (conn.providerSpecificData && typeof conn.providerSpecificData === "object") return conn.providerSpecificData;

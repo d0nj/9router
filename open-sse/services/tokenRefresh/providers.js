@@ -325,6 +325,73 @@ export async function refreshCodexToken(refreshToken, log) {
   return refreshLegacyCodexToken(refreshToken, log);
 }
 
+export async function refreshChatGPTToken(refreshToken, log, clientId) {
+  if (!refreshToken) return null;
+  if (!clientId) {
+    log?.error?.("TOKEN_REFRESH", "ChatGPT refresh missing client_id. Re-auth required.", { code: "missing_client_id" });
+    return { error: "unrecoverable_refresh_error", code: "missing_client_id" };
+  }
+  const tokenUrl = PROVIDER_OAUTH["chatgpt"]?.tokenUrl || PROVIDERS.chatgpt?.tokenUrl || PROVIDERS.chatgpt?.oauth?.tokenUrl || OAUTH_ENDPOINTS.openai?.token || "https://auth.openai.com/api/accounts/oauth/token";
+  const resource = PROVIDER_OAUTH["chatgpt"]?.resource || PROVIDERS.chatgpt?.resource || PROVIDERS.chatgpt?.oauth?.resource || "https://api.openai.com/v1";
+  return dedupRefresh("chatgpt:" + clientId, refreshToken, async () => {
+    try {
+      const response = await fetch(tokenUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          client_id: clientId,
+          refresh_token: refreshToken,
+          resource,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        const failure = classifyOAuthRefreshError(errorText, response.status);
+        if (failure.permanent) {
+          log?.error?.("TOKEN_REFRESH", "ChatGPT refresh token already used or invalid. Re-auth required.", {
+            status: response.status,
+            code: failure.code,
+          });
+          return { error: "unrecoverable_refresh_error", code: failure.code };
+        }
+
+        log?.error?.("TOKEN_REFRESH", "Failed to refresh ChatGPT token", {
+          status: response.status,
+          error: errorText,
+          code: failure.code,
+          permanent: failure.permanent,
+        });
+        return null;
+      }
+
+      const tokens = await response.json();
+      const scopes = tokens.scope?.split(" ").filter(Boolean);
+
+      log?.info?.("TOKEN_REFRESH", "Successfully refreshed ChatGPT token", {
+        hasNewAccessToken: !!tokens.access_token,
+        hasNewRefreshToken: !!tokens.refresh_token,
+        expiresIn: tokens.expires_in,
+      });
+
+      return {
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token || refreshToken,
+        expiresIn: tokens.expires_in ?? 3600,
+        scopes,
+        ...(tokens.scope ? { providerSpecificData: { scopes } } : {}),
+      };
+    } catch (error) {
+      log?.error?.("TOKEN_REFRESH", "Network error refreshing ChatGPT token: " + error.message);
+      return null;
+    }
+  }, log);
+}
+
 async function resolveKiroProfileArnPatch(providerSpecificData, accessToken, refreshedArn) {
   if (providerSpecificData?.profileArn) return {};
   let profileArn = refreshedArn?.trim?.() || null;

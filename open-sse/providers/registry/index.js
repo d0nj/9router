@@ -156,6 +156,7 @@ import p159 from "./desearch.js";
 import p160 from "./google-ai-plan.js";
 import p161 from "./zcode.js";
 import p162 from "./awsquick.js";
+import p163 from "./chatgpt.js";
 export default [
   p0,
   p1,
@@ -312,4 +313,5 @@ export default [
   p160,
   p161,
   p162,
+  p163,
 ];
