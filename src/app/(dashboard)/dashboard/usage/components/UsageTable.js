@@ -174,7 +174,7 @@ export default function UsageTable({
   return (
     <Card className="overflow-hidden">
       {title ? (
-        <div className="border-b border-border-subtle bg-surface-2/30 px-4 py-3 backdrop-blur-md">
+        <div className="border-b border-border-subtle bg-surface-2/30 px-4 py-3">
           <h3 className="font-semibold">{title}</h3>
         </div>
       ) : null}
@@ -185,7 +185,7 @@ export default function UsageTable({
               <col key={index} style={{ width: `${width}%` }} />
             ))}
           </colgroup>
-          <thead className="bg-[var(--lg-pane-tint)] text-[11px] uppercase tracking-wide text-text-muted backdrop-blur-md">
+          <thead className="bg-[var(--lg-pane-tint)] text-[11px] uppercase tracking-wide text-text-muted">
             <tr>
               {columns.map((col) => (
                 <th

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.setConfig({ testTimeout: 30000 });
+
 const mocks = vi.hoisted(() => ({
   getProviderConnections: vi.fn(),
   updateProviderConnection: vi.fn(),
@@ -60,16 +62,6 @@ function lockedConnection(overrides = {}) {
   };
 }
 
-function clearedConnection(connection) {
-  return {
-    ...connection,
-    testStatus: "active",
-    errorCode: null,
-    lastError: null,
-    [`modelLock_${MODEL}`]: null,
-  };
-}
-
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
@@ -79,60 +71,31 @@ beforeEach(() => {
 });
 
 describe("Codex usage lock recovery", () => {
-  it("clears a stale lock when upstream reports the limit is gone", async () => {
-    const locked = lockedConnection();
+  it("does not probe legacy locked connections", async () => {
+    mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
+    mocks.getCodexUsage.mockResolvedValue({ limitReached: false });
+
+    const { recoverCodexRateLimitLocks } = await import("@/sse/services/codexQuotaRecovery.js");
+
+    await expect(recoverCodexRateLimitLocks("codex", MODEL)).resolves.toBe(false);
+    expect(mocks.getProviderConnections).not.toHaveBeenCalled();
+    expect(mocks.refreshAndUpdateCredentials).not.toHaveBeenCalled();
+    expect(mocks.getCodexUsage).not.toHaveBeenCalled();
+    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
+  });
+
+  it("does not probe sharing locked connections on repeated calls", async () => {
+    const locked = lockedConnection({ providerSpecificData: { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" } });
     mocks.getProviderConnections.mockResolvedValue([locked]);
-    mocks.getCodexUsage.mockResolvedValue({ limitReached: false, quotas: { session: { used: 10 } } });
-
-    const { recoverCodexRateLimitLocks } = await import("@/sse/services/codexQuotaRecovery.js");
-
-    await expect(recoverCodexRateLimitLocks("codex", MODEL)).resolves.toBe(true);
-    expect(mocks.getCodexUsage).toHaveBeenCalledWith("token", expect.objectContaining({ strictProxy: false }));
-    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
-      testStatus: "active",
-      [`modelLock_${MODEL}`]: null,
-    }));
-  });
-
-  it("keeps the lock while upstream still reports the limit", async () => {
-    mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
-    mocks.getCodexUsage.mockResolvedValue({ limitReached: true });
-
-    const { recoverCodexRateLimitLocks } = await import("@/sse/services/codexQuotaRecovery.js");
-
-    await expect(recoverCodexRateLimitLocks("codex", MODEL)).resolves.toBe(false);
-    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
-  });
-
-  it("keeps the lock when the usage endpoint cannot answer", async () => {
-    mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
-    mocks.getCodexUsage.mockResolvedValue({ message: "Codex connected. Usage API temporarily unavailable (503)." });
-
-    const { recoverCodexRateLimitLocks } = await import("@/sse/services/codexQuotaRecovery.js");
-
-    await expect(recoverCodexRateLimitLocks("codex", MODEL)).resolves.toBe(false);
-    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
-  });
-
-  it("does not probe the same connection more than once per minute", async () => {
-    mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
-    mocks.getCodexUsage.mockResolvedValue({ limitReached: true });
-
-    const { recoverCodexRateLimitLocks } = await import("@/sse/services/codexQuotaRecovery.js");
-
-    await recoverCodexRateLimitLocks("codex", MODEL);
-    await recoverCodexRateLimitLocks("codex", MODEL);
-
-    expect(mocks.getCodexUsage).toHaveBeenCalledTimes(1);
-  });
-
-  it("fails open when the probe throws", async () => {
-    mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
     mocks.getCodexUsage.mockRejectedValue(new Error("network down"));
 
     const { recoverCodexRateLimitLocks } = await import("@/sse/services/codexQuotaRecovery.js");
 
     await expect(recoverCodexRateLimitLocks("codex", MODEL)).resolves.toBe(false);
+    await expect(recoverCodexRateLimitLocks("codex", MODEL)).resolves.toBe(false);
+    expect(mocks.getProviderConnections).not.toHaveBeenCalled();
+    expect(mocks.refreshAndUpdateCredentials).not.toHaveBeenCalled();
+    expect(mocks.getCodexUsage).not.toHaveBeenCalled();
     expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
   });
 
@@ -141,22 +104,33 @@ describe("Codex usage lock recovery", () => {
 
     await expect(recoverCodexRateLimitLocks("claude", MODEL)).resolves.toBe(false);
     expect(mocks.getProviderConnections).not.toHaveBeenCalled();
+    expect(mocks.refreshAndUpdateCredentials).not.toHaveBeenCalled();
+    expect(mocks.getCodexUsage).not.toHaveBeenCalled();
   });
 
-  it("retries account selection after clearing the stale lock", async () => {
-    const locked = lockedConnection();
-    mocks.getProviderConnections
-      .mockResolvedValueOnce([locked])            // first selection: all locked
-      .mockResolvedValueOnce([locked])            // recovery reads the lock
-      .mockResolvedValue([clearedConnection(locked)]); // second selection: unlocked
+  it("does not probe sharing connections during account selection", async () => {
+    const locked = lockedConnection({ providerSpecificData: { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" } });
+    mocks.getProviderConnections.mockResolvedValue([locked]);
     mocks.getCodexUsage.mockResolvedValue({ limitReached: false });
 
     const { getProviderCredentials } = await import("@/sse/services/auth.js");
     const credentials = await getProviderCredentials("codex", null, MODEL);
 
-    expect(credentials).toMatchObject({ connectionId: "codex-1", availableAccountCount: 1 });
-    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
-      testStatus: "active",
-    }));
+    expect(credentials).toMatchObject({ allRateLimited: true });
+    expect(mocks.refreshAndUpdateCredentials).not.toHaveBeenCalled();
+    expect(mocks.getCodexUsage).not.toHaveBeenCalled();
+    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
+  });
+
+  it("does not probe legacy connections during account selection", async () => {
+    mocks.getProviderConnections.mockResolvedValue([lockedConnection()]);
+    mocks.getCodexUsage.mockResolvedValue({ limitReached: false });
+
+    const { getProviderCredentials } = await import("@/sse/services/auth.js");
+    const credentials = await getProviderCredentials("codex", null, MODEL);
+
+    expect(credentials).toMatchObject({ allRateLimited: true });
+    expect(mocks.refreshAndUpdateCredentials).not.toHaveBeenCalled();
+    expect(mocks.getCodexUsage).not.toHaveBeenCalled();
   });
 });

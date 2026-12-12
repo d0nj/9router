@@ -56,6 +56,8 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   // gated on this — parent re-renders can never spam it, and a close stops
   // the owned proxy exactly once.
   const flowRef = useRef({ proxyStarted: false, proxyProvider: null, stopSent: false });
+  const chatgptAttemptRef = useRef(null);
+  const oauthStartGenerationRef = useRef(0);
   // Parent callbacks are stored in refs so effect/callback identities stay
   // stable across parent re-renders (the page passes fresh inline closures).
   // Synced by the ref-sync effect below (placed after all callbacks are
@@ -128,6 +130,29 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
+      setStep("success");
+      onSuccessRef.current?.();
+    } catch (err) {
+      setError(err.message);
+      setStep("error");
+    }
+  }, [authData]);
+
+  const submitCodexCallback = useCallback(async (codeValue, clientIdValue, stateValue) => {
+    const attemptState = stateValue || authData?.state;
+    if (stateValue && authData?.state && stateValue !== authData.state) {
+      setError("This URL belongs to a different sign-in");
+      setStep("error");
+      return;
+    }
+    try {
+      const res = await fetch("/api/oauth/codex/exchange", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: codeValue, client_id: clientIdValue || undefined, state: attemptState }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
       setStep("success");
       onSuccessRef.current?.();
     } catch (err) {
@@ -210,8 +235,22 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     }
   }, []);
 
+  const cancelChatGPTAttempt = useCallback((attemptStateOverride) => {
+    const attemptState = attemptStateOverride || chatgptAttemptRef.current;
+    if (!attemptState) return;
+    if (!attemptStateOverride || chatgptAttemptRef.current === attemptStateOverride) {
+      chatgptAttemptRef.current = null;
+    }
+    fetch("/api/oauth/codex/cancel-attempt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ state: attemptState }),
+    }).catch(() => {});
+  }, []);
+
   // Trae/Windsurf/Zed proxy OAuth flow: dynamic-port local callback → auto exchange.
   const startProxyFlow = useCallback(async (providerId) => {
+    callbackProcessedRef.current = false;
     // 1. Start the local callback server (returns a dynamic port + callback URL).
     const startRes = await fetch(`/api/oauth/${providerId}/start-proxy`);
     const startData = await startRes.json();
@@ -274,6 +313,9 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   // an identity that re-triggers effects on every parent re-render).
   const startOAuthFlow = async () => {
     if (!provider) return;
+    const startGeneration = ++oauthStartGenerationRef.current;
+    cancelChatGPTAttempt();
+    callbackProcessedRef.current = false;
     setAwsquickOidcUrl(null);
     setCallbackUrl("");
     try {
@@ -371,12 +413,28 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         return;
       }
 
+      if (provider === "codex") {
+        const authorizeUrl = new URL("/api/oauth/codex/authorize", window.location.origin);
+        if (reconnectConnectionId) authorizeUrl.searchParams.set("connectionId", reconnectConnectionId);
+        const res = await fetch(authorizeUrl.toString());
+        const data = await res.json();
+        if (startGeneration !== oauthStartGenerationRef.current || !isOpenRef.current) {
+          if (data?.state) cancelChatGPTAttempt(data.state);
+          return;
+        }
+        if (!res.ok) throw new Error(data.error);
+        chatgptAttemptRef.current = data.state || null;
+        setAuthData({ ...data, codexServerSide: true });
+        setStep("waiting");
+        popupRef.current = window.open(data.authUrl, "oauth_popup", "width=600,height=700");
+        if (!popupRef.current) setStep("input");
+        return;
+      }
+
       // Authorization code flow - build redirect URI (some providers require fixed ports)
       const appPort = window.location.port || (window.location.protocol === "https:" ? "443" : "80");
       let redirectUri;
-      if (provider === "codex") {
-        redirectUri = "http://localhost:1455/auth/callback";
-      } else if (provider === "xai") {
+      if (provider === "xai") {
         redirectUri = "http://127.0.0.1:56121/callback";
       } else if (provider === "awsquick") {
         redirectUri = "http://127.0.0.1:18080";
@@ -393,25 +451,6 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       const res = await fetch(authorizeUrl.toString());
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-
-      // Codex: start proxy with server-side session (auto-exchange) + fallback to channels
-      let codexProxyActive = false;
-      let codexServerSide = false;
-      if (provider === "codex") {
-        try {
-          const proxyUrl = new URL(`/api/oauth/codex/start-proxy`, window.location.origin);
-          proxyUrl.searchParams.set("app_port", appPort);
-          proxyUrl.searchParams.set("state", data.state);
-          proxyUrl.searchParams.set("code_verifier", data.codeVerifier);
-          proxyUrl.searchParams.set("redirect_uri", redirectUri);
-          const proxyRes = await fetch(proxyUrl.toString());
-          const proxyData = await proxyRes.json();
-          codexProxyActive = proxyData.success;
-          codexServerSide = !!proxyData.serverSide;
-        } catch {
-          codexProxyActive = false;
-        }
-      }
 
       // xAI and AWS Quick share the fixed-port server-side proxy pattern.
       let xaiProxyActive = false;
@@ -446,11 +485,11 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         }
       }
 
-      setAuthData({ ...data, redirectUri, codexServerSide, xaiServerSide, awsquickServerSide });
+      setAuthData({ ...data, redirectUri, xaiServerSide, awsquickServerSide });
 
       // Take ownership of server-side proxies so close stops them exactly once
       // (replaces the per-provider stop branches; same behavior, one ledger).
-      if ((provider === "codex" && codexProxyActive) || (provider === "xai" && xaiProxyActive) || (provider === "awsquick" && awsquickProxyActive)) {
+      if ((provider === "xai" && xaiProxyActive) || (provider === "awsquick" && awsquickProxyActive)) {
         flowRef.current.proxyStarted = true;
         flowRef.current.proxyProvider = provider;
         flowRef.current.stopSent = false;
@@ -467,14 +506,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         throw new Error("No authorization URL returned from OAuth provider");
       }
 
-      if (provider === "codex" && codexProxyActive) {
-        // Proxy active: callback will be handled server-side (auto-exchange) or via channels (fallback)
-        setStep("waiting");
-        popupRef.current = window.open(data.authUrl, "oauth_popup", "width=600,height=700");
-        if (!popupRef.current) {
-          setStep("input");
-        }
-      } else if (provider === "xai" && xaiProxyActive) {
+      if (provider === "xai" && xaiProxyActive) {
         setStep("waiting");
         popupRef.current = window.open(data.authUrl, "oauth_popup", "width=600,height=700");
         if (!popupRef.current) {
@@ -486,7 +518,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         if (!popupRef.current) {
           setStep("input");
         }
-      } else if (!isLocalhost || provider === "codex" || provider === "xai" || provider === "awsquick") {
+      } else if (!isLocalhost || provider === "xai" || provider === "awsquick") {
         // Non-localhost or proxy failed: manual input mode
         setStep("input");
         window.open(data.authUrl, "_blank");
@@ -499,6 +531,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         }
       }
     } catch (err) {
+      if (startGeneration !== oauthStartGenerationRef.current) return;
       setError(err.message);
       setStep("error");
     }
@@ -530,6 +563,8 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     setIdeStatus(null);
     setAwsquickOidcUrl(null);
     pollingAbortRef.current = false;
+    callbackProcessedRef.current = false;
+    chatgptAttemptRef.current = null;
     flowRef.current = { proxyStarted: false, proxyProvider: null, stopSent: false };
     // Best-effort IDE detection for paste-token providers (Trae/Windsurf)
     if (PASTE_TOKEN_PROVIDERS[provider]) {
@@ -547,11 +582,22 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   // render re-fired stop-proxy while the modal was closed).
   useEffect(() => {
     if (isOpen) return;
+    oauthStartGenerationRef.current += 1;
     pollingAbortRef.current = true;
     openedRef.current = false;
     stopOwnedProxy();
+    cancelChatGPTAttempt();
     flowRef.current = { proxyStarted: false, proxyProvider: null, stopSent: false };
-  }, [isOpen, provider, stopOwnedProxy]);
+  }, [isOpen, provider, stopOwnedProxy, cancelChatGPTAttempt]);
+
+  useEffect(() => {
+    return () => {
+      oauthStartGenerationRef.current += 1;
+      pollingAbortRef.current = true;
+      stopOwnedProxy();
+      cancelChatGPTAttempt();
+    };
+  }, [stopOwnedProxy, cancelChatGPTAttempt]);
 
   // Server-side proxy mode (codex/xai fixed-port + trae/windsurf dynamic-port):
   // poll status until the proxy auto-exchanges and saves the connection.
@@ -615,12 +661,19 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     const handleCallback = async (data) => {
       if (callbackProcessedRef.current) return; // Already processed
 
-      const { code, token, state, error: callbackError, errorDescription } = data;
+      const { code, token, state, client_id: callbackClientId, error: callbackError, errorDescription } = data;
 
       if (callbackError) {
         callbackProcessedRef.current = true;
         setError(errorDescription || callbackError);
         setStep("error");
+        return;
+      }
+
+      if (provider === "codex") {
+        if (!code && !token) return;
+        callbackProcessedRef.current = true;
+        await submitCodexCallback(code || token, callbackClientId, state);
         return;
       }
 
@@ -685,7 +738,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       window.removeEventListener("storage", handleStorage);
       if (channel) channel.close();
     };
-  }, [authData, exchangeTokens]);
+  }, [authData, exchangeTokens, provider, submitCodexCallback]);
 
   // Handle manual URL input
   const handleManualSubmit = async () => {
@@ -764,7 +817,29 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       }
 
       // Detect raw JWT access token (starts with eyJ) — skip URL parsing
-      if (input.startsWith("eyJ") && input.includes(".")) {
+      if (provider === "codex" && input) {
+        if (input.startsWith("eyJ")) throw new Error("Paste the full ChatGPT callback URL from your browser");
+        let codeValue = input;
+        let clientIdValue;
+        let stateValue = authData?.state;
+        if (input.includes("://") || input.includes("?")) {
+          const parsed = new URL(input);
+          const callbackError = parsed.searchParams.get("error");
+          if (callbackError) throw new Error(parsed.searchParams.get("error_description") || callbackError);
+          const pastedState = parsed.searchParams.get("state");
+          if (pastedState && authData?.state && pastedState !== authData.state) {
+            throw new Error("This URL belongs to a different sign-in");
+          }
+          codeValue = parsed.searchParams.get("code") || codeValue;
+          clientIdValue = parsed.searchParams.get("client_id") || undefined;
+          stateValue = pastedState || stateValue;
+        }
+        if (!codeValue || codeValue.startsWith("eyJ")) throw new Error("Paste the full ChatGPT callback URL from your browser");
+        await submitCodexCallback(codeValue, clientIdValue, stateValue);
+        return;
+      }
+
+      if (provider !== "codex" && input.startsWith("eyJ") && input.includes(".")) {
         await exchangeTokens(input, null);
         return;
       }
@@ -810,18 +885,23 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   // proxy is stopped at most once across effect-close, button-close, and
   // Escape/backdrop-close — all funnel through here or the close effect).
   const handleClose = useCallback(() => {
+    oauthStartGenerationRef.current += 1;
     stopOwnedProxy();
+    cancelChatGPTAttempt();
     onCloseRef.current();
-  }, [stopOwnedProxy]);
+  }, [stopOwnedProxy, cancelChatGPTAttempt]);
 
   if (!provider || !providerInfo) return null;
   const isXaiProvider = provider === "xai";
+  const isCodexProvider = provider === "codex";
   const isKimchiProvider = provider === "kimchi";
   const deviceLoginUrl = deviceData?.verification_uri_complete || deviceData?.verification_uri || "";
   const modalTitle = reconnectConnectionId
     ? `Reconnect ${providerInfo.name}`
     : isXaiProvider ? "Connect Grok Build OAuth" : `Connect ${providerInfo.name}`;
-  const manualPlaceholder = isXaiProvider
+  const manualPlaceholder = isCodexProvider
+    ? "http://127.0.0.1:.../auth/callback?code=...&client_id=...&state=..."
+    : isXaiProvider
     ? "http://127.0.0.1:56121/callback?code=... or copied code"
     : isKimchiProvider
       ? `${placeholderUrl.replace("code=...", "token=...")} or copied token`

@@ -5,8 +5,8 @@
       "auth": "https://accounts.google.com/o/oauth2/auth"
     },
     "openai": {
-      "token": "https://auth.openai.com/oauth/token",
-      "auth": "https://auth.openai.com/oauth/authorize"
+      "token": "https://auth.openai.com/api/accounts/oauth/token",
+      "auth": "https://auth.openai.com/api/accounts/authorize"
     },
     "anthropic": {
       "token": "https://api.anthropic.com/v1/oauth/token",
@@ -24,7 +24,7 @@
   },
   "tokenUrls": {
     "claude": "https://api.anthropic.com/v1/oauth/token",
-    "codex": "https://auth.openai.com/oauth/token",
+    "codex": "https://auth.openai.com/api/accounts/oauth/token",
     "iflow": "https://iflow.cn/oauth/token",
     "kiro": "https://prod.us-east-1.auth.desktop.kiro.dev/refreshToken",
     "xai": "https://auth.x.ai/oauth2/token",
@@ -44,7 +44,7 @@
   },
   "clientIds": {
     "claude": "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
-    "codex": "app_EMoamEEZ73f0CkXaXp7hrann",
+    "codex": "dynamic_agent_client",
     "iflow": "10009311001",
     "kimi": "17e5f671-d194-4dfb-9706-5516cb48c098",
     "google-ai-plan": "680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com",

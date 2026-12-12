@@ -21,12 +21,14 @@ import {
   getAllAccessTokens as _getAllAccessTokens,
   refreshKiroToken as _refreshKiroToken,
   refreshNousToken as _refreshNousToken,
+  isUnrecoverableRefreshError as _isUnrecoverableRefreshError,
   getRefreshLeadMs as _getRefreshLeadMs
 } from "open-sse/services/tokenRefresh.js";
 import {
   refreshProviderCredentials as _refreshProviderCredentials,
   shouldRefreshCredentials as _shouldRefreshCredentials,
 } from "open-sse/services/oauthCredentialManager.js";
+import { isChatGPTSharingConnection, isReauthRequiredConnection } from "open-sse/shared/chatgptSharing.js";
 
 export const TOKEN_EXPIRY_BUFFER_MS = BUFFER_MS;
 
@@ -41,8 +43,8 @@ export const refreshClaudeOAuthToken = (refreshToken) =>
 export const refreshGoogleToken = (refreshToken, clientId, clientSecret) =>
   _refreshGoogleToken(refreshToken, clientId, clientSecret, log);
 
-export const refreshCodexToken = (refreshToken) =>
-  _refreshCodexToken(refreshToken, log);
+export const refreshCodexToken = (refreshToken, clientId) =>
+  _refreshCodexToken(refreshToken, log, clientId);
 
 export const refreshIflowToken = (refreshToken) =>
   _refreshIflowToken(refreshToken, log);
@@ -173,6 +175,7 @@ export async function updateProviderCredentials(connectionId, newCredentials) {
     if (newCredentials.apiKey)              updates.apiKey       = newCredentials.apiKey;
     if (newCredentials.idToken)             updates.idToken = newCredentials.idToken;
     if (newCredentials.lastRefreshAt)       updates.lastRefreshAt = newCredentials.lastRefreshAt;
+    if (newCredentials.expectedLastRefreshAt !== undefined) updates.expectedLastRefreshAt = newCredentials.expectedLastRefreshAt;
     if (newCredentials.expiresAt)           updates.expiresAt = newCredentials.expiresAt;
     if (newCredentials.expiresIn) {
       updates.expiresAt = toExpiresAt(newCredentials.expiresIn);
@@ -185,10 +188,14 @@ export async function updateProviderCredentials(connectionId, newCredentials) {
       }
     }
     if (newCredentials.providerSpecificData) {
-      updates.providerSpecificData = {
+      const mergedSpecificData = {
         ...(newCredentials.existingProviderSpecificData || {}),
         ...newCredentials.providerSpecificData,
       };
+      for (const key of Object.keys(mergedSpecificData)) {
+        if (mergedSpecificData[key] === undefined) delete mergedSpecificData[key];
+      }
+      updates.providerSpecificData = mergedSpecificData;
     }
     if (newCredentials.copilotToken || newCredentials.copilotTokenExpiresAt) {
       updates.providerSpecificData = {
@@ -212,6 +219,217 @@ export async function updateProviderCredentials(connectionId, newCredentials) {
     });
     return false;
   }
+}
+
+
+function toEpochMs(value) {
+  const ms = Date.parse(value || "");
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function codexRowToCredentials(row, snapshot, preferSnapshot = false) {
+  const rowPsd = row?.providerSpecificData || {};
+  const snapshotPsd = snapshot?.providerSpecificData || {};
+  const pick = (snapshotValue, rowValue) => (preferSnapshot ? snapshotValue || rowValue : rowValue || snapshotValue);
+  return {
+    ...(snapshot || {}),
+    connectionId: row?.id || snapshot?.connectionId || snapshot?.id,
+    id: row?.id || snapshot?.id || snapshot?.connectionId,
+    provider: "codex",
+    accessToken: pick(snapshot?.accessToken, row?.accessToken),
+    refreshToken: pick(snapshot?.refreshToken, row?.refreshToken),
+    expiresAt: pick(snapshot?.expiresAt, row?.expiresAt || row?.tokenExpiresAt),
+    expiresIn: snapshot?.expiresIn ?? row?.expiresIn,
+    lastRefreshAt: pick(snapshot?.lastRefreshAt, row?.lastRefreshAt),
+    providerSpecificData: preferSnapshot ? { ...rowPsd, ...snapshotPsd } : { ...snapshotPsd, ...rowPsd },
+  };
+}
+
+async function markCodexReauthRequired(connectionId, latestCredentials, expectedLastRefreshAt) {
+  const persisted = await updateProviderCredentials(connectionId, {
+    providerSpecificData: { reauthRequired: true },
+    existingProviderSpecificData: latestCredentials?.providerSpecificData || {},
+    expectedLastRefreshAt: expectedLastRefreshAt !== undefined ? expectedLastRefreshAt : (latestCredentials?.lastRefreshAt ?? null),
+  });
+  return !!persisted;
+}
+
+function sameCodexGeneration(a, b) {
+  return toEpochMs(a ?? null) === toEpochMs(b ?? null);
+}
+
+async function rereadCodexCredentials(connectionId) {
+  const row = await getProviderConnectionById(connectionId).catch(() => null);
+  return row ? codexRowToCredentials(row, null) : null;
+}
+
+async function adoptCodexGenerationChange(connectionId, expectedLastRefreshAt) {
+  const credentials = await rereadCodexCredentials(connectionId);
+  if (!credentials || sameCodexGeneration(credentials.lastRefreshAt, expectedLastRefreshAt ?? null)) return null;
+  return credentials;
+}
+
+function codexAdoptionResult(credentials, permanentError, permanentCode) {
+  if (isReauthRequiredConnection(credentials)) {
+    return {
+      success: false,
+      persisted: true,
+      permanent: true,
+      adopted: true,
+      error: permanentError || "Codex connection requires re-authentication",
+      code: permanentCode || "reauth_required",
+      credentials,
+    };
+  }
+  return { success: true, persisted: true, permanent: false, adopted: true, credentials };
+}
+
+export async function persistCodexCredentials(connectionId, refreshedCredentials, snapshotCredentials = null, options = {}) {
+  const id = typeof connectionId === "string"
+    ? connectionId
+    : connectionId?.connectionId || connectionId?.id || refreshedCredentials?.connectionId || null;
+  if (!id) {
+    return { success: false, persisted: false, permanent: false, error: "missing_connection_id", code: "missing_connection_id", credentials: null };
+  }
+  const latestRow = await getProviderConnectionById(id).catch(() => null);
+  if (!latestRow) {
+    return { success: false, persisted: false, permanent: false, error: "connection_not_found", code: "connection_not_found", credentials: null };
+  }
+  const latest = codexRowToCredentials(latestRow, null);
+  const hasExpectedGeneration = !!options && Object.prototype.hasOwnProperty.call(options, "expectedLastRefreshAt");
+  const snapshotLooksMutated = !!snapshotCredentials && !!refreshedCredentials?.accessToken && !!refreshedCredentials?.refreshToken
+    && snapshotCredentials.accessToken === refreshedCredentials.accessToken
+    && snapshotCredentials.refreshToken === refreshedCredentials.refreshToken
+    && !!snapshotCredentials.lastRefreshAt
+    && snapshotCredentials.lastRefreshAt === refreshedCredentials.lastRefreshAt;
+  const snapshotGeneration = !snapshotLooksMutated && typeof snapshotCredentials?.lastRefreshAt === "string" && snapshotCredentials.lastRefreshAt
+    ? snapshotCredentials.lastRefreshAt
+    : undefined;
+  const expectedGeneration = hasExpectedGeneration
+    ? (options.expectedLastRefreshAt ?? null)
+    : (snapshotGeneration !== undefined ? snapshotGeneration : (latest.lastRefreshAt ?? null));
+  const hasCapturedGeneration = hasExpectedGeneration || snapshotGeneration !== undefined;
+  if (hasCapturedGeneration && !sameCodexGeneration(latest.lastRefreshAt, expectedGeneration)) {
+    return codexAdoptionResult(latest, refreshedCredentials?.error, refreshedCredentials?.code);
+  }
+  if (_isUnrecoverableRefreshError(refreshedCredentials) || refreshedCredentials?.providerSpecificData?.reauthRequired === true) {
+    const persisted = await markCodexReauthRequired(id, latest, expectedGeneration);
+    if (!persisted) {
+      const adoptedCredentials = await adoptCodexGenerationChange(id, expectedGeneration);
+      if (adoptedCredentials) return codexAdoptionResult(adoptedCredentials, refreshedCredentials?.error, refreshedCredentials?.code);
+    }
+    return {
+      success: false,
+      persisted,
+      permanent: true,
+      error: refreshedCredentials?.error || "Codex connection requires re-authentication",
+      code: refreshedCredentials?.code || "reauth_required",
+      credentials: { ...latest, reauthRequired: true, providerSpecificData: { ...latest.providerSpecificData, reauthRequired: true } },
+    };
+  }
+  if (!refreshedCredentials?.accessToken) {
+    return { success: false, persisted: false, permanent: false, error: "refresh_failed", code: null, credentials: latest };
+  }
+  const refreshedLastMs = toEpochMs(refreshedCredentials.lastRefreshAt);
+  const latestMs = toEpochMs(latest.lastRefreshAt);
+  const snapshotMs = toEpochMs(snapshotCredentials?.lastRefreshAt);
+  const dbAdoptable = !!latest.refreshToken
+    && latest.refreshToken !== refreshedCredentials.refreshToken
+    && ((latestMs !== null && refreshedLastMs !== null && latestMs > refreshedLastMs)
+      || (latestMs !== null && snapshotMs !== null && latestMs > snapshotMs && refreshedLastMs === null));
+  if (dbAdoptable) {
+    return { success: true, persisted: true, permanent: false, adopted: true, credentials: latest };
+  }
+  const scopes = Array.isArray(refreshedCredentials.scopes)
+    ? refreshedCredentials.scopes
+    : refreshedCredentials.providerSpecificData?.scopes;
+  const nextPsd = { ...(refreshedCredentials.providerSpecificData || {}) };
+  if (scopes !== undefined) nextPsd.scopes = scopes;
+  nextPsd.reauthRequired = undefined;
+  const payload = {
+    accessToken: refreshedCredentials.accessToken,
+    refreshToken: refreshedCredentials.refreshToken || latest.refreshToken,
+    expiresIn: refreshedCredentials.expiresIn,
+    expiresAt: refreshedCredentials.expiresAt,
+    lastRefreshAt: refreshedCredentials.lastRefreshAt || new Date().toISOString(),
+    providerSpecificData: nextPsd,
+    existingProviderSpecificData: latest.providerSpecificData,
+    expectedLastRefreshAt: expectedGeneration,
+  };
+  const persisted = await updateProviderCredentials(id, payload);
+  const credentials = {
+    ...latest,
+    accessToken: payload.accessToken || latest.accessToken,
+    refreshToken: payload.refreshToken,
+    expiresIn: refreshedCredentials.expiresIn ?? latest.expiresIn,
+    expiresAt: refreshedCredentials.expiresIn
+      ? toExpiresAt(refreshedCredentials.expiresIn)
+      : normalizeExpiresAt(refreshedCredentials.expiresAt) || latest.expiresAt,
+    lastRefreshAt: payload.lastRefreshAt,
+    providerSpecificData: { ...latest.providerSpecificData, ...nextPsd },
+  };
+  delete credentials.providerSpecificData.reauthRequired;
+  if (!persisted) {
+    const reread = await rereadCodexCredentials(id);
+    if (reread) {
+      const rereadMs = toEpochMs(reread.lastRefreshAt);
+      const generationChanged = !sameCodexGeneration(reread.lastRefreshAt, expectedGeneration);
+      const newerThanRefreshed = rereadMs !== null
+        && (refreshedLastMs === null || rereadMs > refreshedLastMs);
+      if ((generationChanged || newerThanRefreshed)
+        && reread.refreshToken
+        && reread.refreshToken !== payload.refreshToken) {
+        return codexAdoptionResult(reread, null, null);
+      }
+    }
+    return { success: false, persisted: false, permanent: false, error: "persist_failed", code: "persist_failed", credentials };
+  }
+  return { success: true, persisted: true, permanent: false, adopted: false, credentials };
+}
+
+export async function refreshCodexAndPersist(connectionIdOrConn) {
+  const snapshot = connectionIdOrConn && typeof connectionIdOrConn === "object" ? connectionIdOrConn : null;
+  const connectionId = typeof connectionIdOrConn === "string"
+    ? connectionIdOrConn
+    : snapshot?.connectionId || snapshot?.id || null;
+  if (!connectionId) {
+    return { success: false, persisted: false, permanent: false, error: "missing_connection_id", code: "missing_connection_id", credentials: null };
+  }
+  const latestRow = await getProviderConnectionById(connectionId).catch(() => null);
+  if (!latestRow) {
+    return { success: false, persisted: false, permanent: false, error: "connection_not_found", code: "connection_not_found", credentials: null };
+  }
+  const latest = codexRowToCredentials(latestRow, null);
+  const latestMs = toEpochMs(latest.lastRefreshAt);
+  const snapshotMs = snapshot ? toEpochMs(snapshot.lastRefreshAt) : null;
+  const dbNewer = latestMs !== null && (snapshotMs === null || latestMs > snapshotMs);
+  const adopted = dbNewer && !!snapshot;
+  const base = dbNewer || !snapshot ? latest : codexRowToCredentials(latestRow, snapshot, true);
+  const expectedGeneration = latest.lastRefreshAt ?? null;
+  if (!isChatGPTSharingConnection(latestRow)) {
+    return { success: false, persisted: false, permanent: false, error: "Codex connection requires ChatGPT sign-in", code: "legacy_codex_connection", credentials: latest };
+  }
+  if (isReauthRequiredConnection(latestRow)) {
+    return { success: false, persisted: false, permanent: true, error: "Codex connection requires re-authentication", code: "reauth_required", credentials: latest };
+  }
+  if (!base.refreshToken) {
+    const persisted = await markCodexReauthRequired(connectionId, latest, expectedGeneration);
+    if (!persisted) {
+      const adoptedCredentials = await adoptCodexGenerationChange(connectionId, expectedGeneration);
+      if (adoptedCredentials) return codexAdoptionResult(adoptedCredentials, "Codex connection requires re-authentication", "missing_refresh_token");
+    }
+    return { success: false, persisted, permanent: true, error: "Codex connection requires re-authentication", code: "missing_refresh_token", credentials: latest };
+  }
+  const refreshed = await _refreshProviderCredentials("codex", base, log);
+  if (_isUnrecoverableRefreshError(refreshed)) {
+    const result = await persistCodexCredentials(connectionId, refreshed, base, { expectedLastRefreshAt: expectedGeneration });
+    return { ...result, adopted: result.adopted ?? adopted };
+  }
+  if (!refreshed?.accessToken) {
+    return { success: false, persisted: false, permanent: false, error: "refresh_failed", code: null, credentials: base };
+  }
+  const result = await persistCodexCredentials(connectionId, refreshed, base, { expectedLastRefreshAt: expectedGeneration });
+  return { ...result, adopted: result.adopted ?? adopted };
 }
 
 // ─── Local-specific: proactive token refresh ─────────────────────────────────
@@ -253,6 +471,26 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
 
   const force = options?.force === true;
 
+  if (provider === "codex" && creds.connectionId && (force || _shouldRefreshCredentials(provider, creds))) {
+    const result = await refreshCodexAndPersist(creds);
+    if (result.success && result.credentials) {
+      return {
+        ...creds,
+        ...result.credentials,
+        providerSpecificData: { ...(creds.providerSpecificData || {}), ...(result.credentials.providerSpecificData || {}) },
+      };
+    }
+    if (result.permanent) {
+      return {
+        ...creds,
+        reauthRequired: true,
+        refreshError: { error: result.error, code: result.code },
+        providerSpecificData: { ...(creds.providerSpecificData || {}), reauthRequired: true },
+      };
+    }
+    return creds;
+  }
+
   // ── 1. Regular access-token expiry ────────────────────────────────────────
   if (force || _shouldRefreshCredentials(provider, creds)) {
     const expiresAt = creds.expiresAt ? new Date(creds.expiresAt).getTime() : null;
@@ -267,6 +505,23 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
     });
 
     const newCreds = await _refreshProviderCredentials(provider, creds, log);
+    if (_isUnrecoverableRefreshError(newCreds)) {
+      if (provider === "codex") {
+        if (creds.connectionId) {
+          await updateProviderCredentials(creds.connectionId, {
+            providerSpecificData: { reauthRequired: true },
+            existingProviderSpecificData: creds.providerSpecificData,
+          }).catch(() => {});
+        }
+        creds = {
+          ...creds,
+          reauthRequired: true,
+          refreshError: newCreds,
+          providerSpecificData: { ...(creds.providerSpecificData || {}), reauthRequired: true },
+        };
+        return creds;
+      }
+    }
     if (newCreds?.accessToken || newCreds?.apiKey || newCreds?.copilotToken) {
       const mergedCreds = {
         ...newCreds,
@@ -286,6 +541,11 @@ export async function checkAndRefreshToken(provider, credentials, options = {}) 
           ? { ...creds.providerSpecificData, ...newCreds.providerSpecificData }
           : creds.providerSpecificData,
       };
+
+      if (provider === "codex") {
+        delete creds.reauthRequired;
+        if (creds.providerSpecificData) delete creds.providerSpecificData.reauthRequired;
+      }
 
       // Non-blocking: refresh projectId with the new access token
       _refreshProjectId(provider, creds.connectionId, creds.accessToken);

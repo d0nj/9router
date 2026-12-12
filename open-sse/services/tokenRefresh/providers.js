@@ -256,20 +256,27 @@ export function classifyOAuthRefreshError(errorText = "", status = 0) {
   return { status, code, description, permanent };
 }
 
-export async function refreshCodexToken(refreshToken, log) {
+export async function refreshCodexToken(refreshToken, log, clientId) {
   if (!refreshToken) return null;
-  return dedupRefresh("codex", refreshToken, async () => {
+  if (!clientId) {
+    log?.error?.("TOKEN_REFRESH", "Codex refresh missing client_id. Re-auth required.", { code: "missing_client_id" });
+    return { error: "unrecoverable_refresh_error", code: "missing_client_id" };
+  }
+  const tokenUrl = PROVIDER_OAUTH["codex"]?.tokenUrl || PROVIDERS.codex?.tokenUrl || OAUTH_ENDPOINTS.openai?.token || "https://auth.openai.com/api/accounts/oauth/token";
+  const resource = PROVIDER_OAUTH["codex"]?.resource || PROVIDERS.codex?.resource || PROVIDERS.codex?.oauth?.resource || "https://api.openai.com/v1";
+  return dedupRefresh("codex:" + clientId, refreshToken, async () => {
     try {
-      const response = await fetch(OAUTH_ENDPOINTS.openai.token, {
+      const response = await fetch(tokenUrl, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
+          "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json",
         },
-        body: JSON.stringify({
-          client_id: PROVIDERS.codex.clientId,
+        body: new URLSearchParams({
           grant_type: "refresh_token",
+          client_id: clientId,
           refresh_token: refreshToken,
+          resource,
         }),
       });
 
@@ -298,15 +305,14 @@ export async function refreshCodexToken(refreshToken, log) {
       log?.info?.("TOKEN_REFRESH", "Successfully refreshed Codex token", {
         hasNewAccessToken: !!tokens.access_token,
         hasNewRefreshToken: !!tokens.refresh_token,
-        hasIdToken: !!tokens.id_token,
         expiresIn: tokens.expires_in,
       });
 
       return {
         accessToken: tokens.access_token,
         refreshToken: tokens.refresh_token || refreshToken,
-        idToken: tokens.id_token,
-        expiresIn: tokens.expires_in,
+        expiresIn: tokens.expires_in ?? 3600,
+        scopes: tokens.scope?.split(" ").filter(Boolean),
       };
     } catch (error) {
       log?.error?.("TOKEN_REFRESH", `Network error refreshing Codex token: ${error.message}`);

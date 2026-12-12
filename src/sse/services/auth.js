@@ -5,13 +5,12 @@ import { MAX_RATE_LIMIT_COOLDOWN_MS } from "open-sse/config/errorConfig.js";
 import { getAzureDeploymentPool } from "open-sse/providers/azureDeployment.js";
 import { resolveProviderId, FREE_PROVIDERS } from "@/shared/constants/providers.js";
 import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravityQuota.js";
-import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
+import { isLegacyCodexConnection } from "open-sse/shared/chatgptSharing.js";
 import { recoverClaudeRateLimitLocks, isClaudeUsageAvailable } from "./claudeQuotaRecovery.js";
 import * as log from "../utils/logger.js";
 
 // Providers whose usage endpoint can prove an upstream rate limit was reset early.
 const RATE_LIMIT_RECOVERY = {
-  codex: recoverCodexRateLimitLocks,
   claude: recoverClaudeRateLimitLocks,
 };
 
@@ -138,6 +137,8 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
     const availableConnections = connections.filter(c => {
       if (excludeSet.has(c.id)) return false;
+      if (providerId === "codex" && c.providerSpecificData?.reauthRequired === true) return false;
+      if (providerId === "codex" && isLegacyCodexConnection({ ...c, provider: providerId })) return false;
       if (lockedForRequest(c)) return false;
       if (isAzureDeployment) {
         const data = c.providerSpecificData;

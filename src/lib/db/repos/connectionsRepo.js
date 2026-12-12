@@ -155,21 +155,17 @@ export async function createProviderConnection(data) {
       : all.length;
 
     let existing = null;
-    if (data.authType === "oauth" && data.email) {
+    if (data.provider === "codex" && data.authType === "oauth") {
+      const incomingClientId = data.providerSpecificData?.clientId;
+      existing = incomingClientId
+        ? all.find(c => c.authType === "oauth" && c.providerSpecificData?.clientId === incomingClientId) || null
+        : null;
+    } else if (data.authType === "oauth" && data.email) {
       const incomingUsername = data.providerSpecificData?.username;
       const incomingWs = data.providerSpecificData?.chatgptAccountId;
       existing = all.find(c => {
         if (c.authType !== "oauth" || c.email !== data.email) return false;
 
-        // Codex/OpenAI can issue multiple OAuth grants for the same email.
-        // Refresh tokens are rotated single-use; collapsing a new login onto an
-        // existing bare-email row overwrites the first account's token pair and
-        // makes it look "invalid" after adding a second account. Only update an
-        // existing Codex row when both rows expose the same ChatGPT account ID.
-        if (data.provider === "codex") {
-          const existingWs = c.providerSpecificData?.chatgptAccountId;
-          return !!incomingWs && !!existingWs && incomingWs === existingWs;
-        }
 
         // Workspace providers use workspace ID when both sides have it
         const existingWs = c.providerSpecificData?.chatgptAccountId;
@@ -263,14 +259,22 @@ export async function createProviderConnection(data) {
 export async function updateProviderConnection(id, data) {
   const db = await getAdapter();
   let result;
+  const { expectedLastRefreshAt, ...patch } = data || {};
   db.transaction(() => {
     const row = db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);
     if (!row) { result = null; return; }
     const existing = rowToConn(row);
-    const normalized = resetHealthStateOnActivation(existing, data);
+    if (expectedLastRefreshAt !== undefined) {
+      const expectedMs = Date.parse(expectedLastRefreshAt || "");
+      const existingMs = Date.parse(existing.lastRefreshAt || "");
+      const expectedNorm = Number.isFinite(expectedMs) ? expectedMs : null;
+      const existingNorm = Number.isFinite(existingMs) ? existingMs : null;
+      if (expectedNorm !== existingNorm) { result = null; return; }
+    }
+    const normalized = resetHealthStateOnActivation(existing, patch);
     const merged = { ...existing, ...normalized, updatedAt: new Date().toISOString() };
     upsert(db, merged);
-    if (data.priority !== undefined) reorderInTx(db, existing.provider);
+    if (patch.priority !== undefined) reorderInTx(db, existing.provider);
     result = merged;
   });
   return result;

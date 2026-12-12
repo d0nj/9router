@@ -4,6 +4,7 @@ import "open-sse/index.js";
 import { getSettings, getProviderConnections, updateProviderConnection } from "@/lib/localDb";
 import { getClaudeUsage } from "open-sse/services/usage/claude.js";
 import { getCodexUsage } from "open-sse/services/usage/codex.js";
+import { isChatGPTSharingConnection, isLegacyCodexConnection } from "open-sse/shared/chatgptSharing.js";
 import { getExecutor } from "open-sse/executors/index.js";
 import { CLAUDE_CLI_SPOOF_HEADERS } from "open-sse/providers/shared.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
@@ -192,6 +193,7 @@ function shouldSkipAfterFailure(state, key, nowMs = Date.now()) {
 }
 
 async function pingConnection(conn, provider, providerConfig, handler, deps, state = g, schedule = null, reactive = true) {
+  if (provider === "codex" && (isChatGPTSharingConnection(conn) || isLegacyCodexConnection(conn))) return;
   const key = cacheKey(provider, conn.id);
 
   // resetAt is stable for time-based windows; Codex polls every tick because inactive windows slide forward.

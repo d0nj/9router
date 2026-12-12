@@ -12,6 +12,7 @@ import { AI_PROVIDERS } from "@/shared/constants/providers";
 import * as log from "../utils/logger.js";
 import { checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy.js";
+import { isChatGPTSharingConnection } from "open-sse/shared/chatgptSharing.js";
 
 // Providers requiring credentials for STT
 const CREDENTIALED_PROVIDERS = new Set(
@@ -101,6 +102,10 @@ export async function handleStt(request) {
       return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable");
     }
 
+    if (provider === "codex" && isChatGPTSharingConnection(credentials)) {
+      return errorResponse(501, "Codex transcription is not available for ChatGPT sign-in");
+    }
+
     log.info("AUTH", `\x1b[32mUsing ${provider} account: ${credentials.connectionName}\x1b[0m`);
 
     let result;
@@ -128,7 +133,7 @@ export async function handleStt(request) {
 
     if (request.signal.aborted) return errorResponse(504, "Transcription cancelled");
     // Bad audio / unsupported parameters are client errors, not broken accounts.
-    if (provider === "codex" && [400, 413, 504].includes(result.status)) {
+    if (provider === "codex" && [400, 413, 501, 504].includes(result.status)) {
       return result.response || errorResponse(result.status, result.error);
     }
 

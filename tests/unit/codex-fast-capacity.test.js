@@ -25,7 +25,7 @@ describe("Codex fast tier and capacity handling", () => {
     expect(body.reasoning.effort).toBe("xhigh");
   });
 
-  it("uses ChatGPT workspace header fallback", () => {
+  it("ignores the ChatGPT workspace header and sends sharing session headers", () => {
     const executor = new CodexExecutor();
     const headers = executor.buildHeaders({
       accessToken: "token",
@@ -33,7 +33,16 @@ describe("Codex fast tier and capacity handling", () => {
       providerSpecificData: { chatgptAccountId: "acct_1" },
     });
 
-    expect(headers["ChatGPT-Account-ID"]).toBe("acct_1");
+    expect(headers["ChatGPT-Account-ID"]).toBeUndefined();
+    expect(headers["chatgpt-account-id"]).toBeUndefined();
+    expect(headers["originator"]).toBeUndefined();
+    expect(headers["version"]).toBeUndefined();
+    expect(headers["User-Agent"]).toBeUndefined();
+    expect(headers["user-agent"]).toBeUndefined();
+    expect(headers.Authorization).toBe("Bearer token");
+    expect(headers["session-id"]).toBeTruthy();
+    expect(headers["thread-id"]).toBe(headers["session-id"]);
+    expect(headers["x-client-request-id"]).toBe(headers["session-id"]);
   });
 
   it("classifies 200-SSE model capacity as account fallback", async () => {

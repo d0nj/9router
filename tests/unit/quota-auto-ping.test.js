@@ -138,7 +138,7 @@ describe("quota auto-ping", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("does not ping Codex on the first resetAt observation", async () => {
+  it("skips Codex ping on the first resetAt observation without populating the reset cache", async () => {
     deps.getSettings.mockResolvedValue({ codexAutoPing: { connections: { "codex-1": true } } });
     deps.getProviderConnections.mockImplementation(async ({ provider }) => (
       provider === "codex" ? [{ id: "codex-1", provider: "codex", authType: "oauth", accessToken: "token" }] : []
@@ -151,10 +151,11 @@ describe("quota auto-ping", () => {
 
     expect(deps.getExecutor).not.toHaveBeenCalled();
     expect(deps.updateProviderConnection).not.toHaveBeenCalled();
-    expect(state.resetCache["codex:codex-1"]).toBe("2026-01-01T13:00:00.000Z");
+    expect(getCodexUsage).not.toHaveBeenCalled();
+    expect(state.resetCache["codex:codex-1"]).toBeUndefined();
   });
 
-  it("sends Codex ping when session resetAt slides", async () => {
+  it("skips Codex ping when session resetAt slides", async () => {
     deps.getSettings.mockResolvedValue({ codexAutoPing: { connections: { "codex-1": true } } });
     deps.getProviderConnections.mockImplementation(async ({ provider }) => (
       provider === "codex" ? [{ id: "codex-1", provider: "codex", authType: "oauth", accessToken: "token" }] : []
@@ -166,12 +167,9 @@ describe("quota auto-ping", () => {
 
     await runQuotaAutoPingTick(deps, state);
 
-    const executor = deps.getExecutor.mock.results[0].value;
-    expect(executor.execute).toHaveBeenCalledTimes(1);
-    expect(deps.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
-      lastPingedResetAt: "2026-01-01T17:01:00.000Z",
-      lastPingedResetKey: "2026-01-01T17:01:00.000Z",
-    }));
+    expect(deps.getExecutor).not.toHaveBeenCalled();
+    expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+    expect(getCodexUsage).not.toHaveBeenCalled();
   });
 
   it("does not ping Codex when resetAt is stable", async () => {
@@ -208,7 +206,7 @@ describe("quota auto-ping", () => {
     expect(deps.updateProviderConnection).not.toHaveBeenCalled();
   });
 
-  it("does not ping Codex just because reported usage is zero", async () => {
+  it("skips Codex ping just because reported usage is zero without populating the reset cache", async () => {
     deps.getSettings.mockResolvedValue({ codexAutoPing: { connections: { "codex-1": true } } });
     deps.getProviderConnections.mockImplementation(async ({ provider }) => (
       provider === "codex" ? [{ id: "codex-1", provider: "codex", authType: "oauth", accessToken: "token" }] : []
@@ -221,7 +219,8 @@ describe("quota auto-ping", () => {
 
     expect(deps.getExecutor).not.toHaveBeenCalled();
     expect(deps.updateProviderConnection).not.toHaveBeenCalled();
-    expect(state.resetCache["codex:codex-1"]).toBe("2026-01-01T17:00:00.000Z");
+    expect(getCodexUsage).not.toHaveBeenCalled();
+    expect(state.resetCache["codex:codex-1"]).toBeUndefined();
   });
 
   it("does not ping Codex when weekly quota is exhausted", async () => {
@@ -278,7 +277,7 @@ describe("quota auto-ping", () => {
     expect(deps.updateProviderConnection).not.toHaveBeenCalled();
   });
 
-  it("sends one tiny gpt-5.6-terra Codex request through the executor", async () => {
+  it("skips the tiny gpt-5.6-terra Codex request through the executor", async () => {
     deps.getSettings.mockResolvedValue({ codexAutoPing: { connections: { "codex-1": true } } });
     deps.getProviderConnections.mockImplementation(async ({ provider }) => (
       provider === "codex"
@@ -292,34 +291,10 @@ describe("quota auto-ping", () => {
 
     await runQuotaAutoPingTick(deps, state);
 
-    const executor = deps.getExecutor.mock.results[0].value;
-    expect(deps.getExecutor).toHaveBeenCalledWith("codex");
-    expect(executor.execute).toHaveBeenCalledWith(expect.objectContaining({
-      model: "gpt-5.6-terra",
-      stream: true,
-      credentials: expect.objectContaining({
-        accessToken: "token",
-        connectionId: "codex-1",
-        providerSpecificData: { workspaceId: "ws-1" },
-      }),
-      body: {
-        model: "gpt-5.6-terra",
-        input: [{
-          type: "message",
-          role: "user",
-          content: [{ type: "input_text", text: "hi" }],
-        }],
-        instructions: "Reply with OK.",
-        reasoning: { effort: "none", summary: "auto" },
-        store: false,
-        stream: true,
-      },
-    }));
-    expect(codexResponseText).toHaveBeenCalledTimes(1);
-    expect(deps.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
-      lastPingedResetAt: "2026-01-01T17:01:00.000Z",
-      lastPingedResetKey: "2026-01-01T17:01:00.000Z",
-    }));
+    expect(deps.getExecutor).not.toHaveBeenCalled();
+    expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+    expect(getCodexUsage).not.toHaveBeenCalled();
+    expect(codexResponseText).not.toHaveBeenCalled();
   });
 
   it("does not ping same Codex reset twice when seconds drift", async () => {
@@ -482,7 +457,7 @@ describe("quota auto-ping", () => {
       ));
     });
 
-    it("pings on the 09:30 BRT slot even when resetAt is stable", async () => {
+    it("skips Codex ping on the 09:30 BRT slot even when resetAt is stable", async () => {
       // 12:31 UTC = 09:31 BRT — the reactive path alone would stay quiet here.
       vi.setSystemTime(new Date("2026-08-20T12:31:00.000Z"));
       deps.getSettings.mockResolvedValue(settingsWithSchedule());
@@ -493,10 +468,9 @@ describe("quota auto-ping", () => {
 
       await runQuotaAutoPingTick(deps, state);
 
-      expect(deps.getExecutor).toHaveBeenCalledTimes(1);
-      expect(deps.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
-        lastPingedSlotKey: "2026-08-20#0",
-      }));
+      expect(deps.getExecutor).not.toHaveBeenCalled();
+      expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+      expect(getCodexUsage).not.toHaveBeenCalled();
     });
 
     it("does not repeat a slot that was already pinged", async () => {
@@ -527,7 +501,7 @@ describe("quota auto-ping", () => {
       expect(deps.getExecutor).not.toHaveBeenCalled();
     });
 
-    it("keeps the reactive ping working alongside the schedule", async () => {
+    it("skips the Codex reactive ping alongside the schedule", async () => {
       vi.setSystemTime(new Date("2026-08-20T06:00:00.000Z"));
       deps.getSettings.mockResolvedValue(settingsWithSchedule());
       state.resetCache["codex:codex-1"] = "2026-08-20T20:00:00.000Z";
@@ -537,10 +511,9 @@ describe("quota auto-ping", () => {
 
       await runQuotaAutoPingTick(deps, state);
 
-      expect(deps.getExecutor).toHaveBeenCalledTimes(1);
-      expect(deps.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.not.objectContaining({
-        lastPingedSlotKey: expect.anything(),
-      }));
+      expect(deps.getExecutor).not.toHaveBeenCalled();
+      expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+      expect(getCodexUsage).not.toHaveBeenCalled();
     });
 
     it("ignores a disabled schedule", async () => {
@@ -580,7 +553,7 @@ describe("quota auto-ping", () => {
       }));
     });
 
-    it("runs a schedule on a connection with the reactive ping switched off", async () => {
+    it("skips a schedule on a Codex connection with the reactive ping switched off", async () => {
       vi.setSystemTime(new Date("2026-08-20T12:31:00.000Z"));
       deps.getSettings.mockResolvedValue({
         codexAutoPing: {
@@ -595,10 +568,9 @@ describe("quota auto-ping", () => {
 
       await runQuotaAutoPingTick(deps, state);
 
-      expect(deps.getExecutor).toHaveBeenCalledTimes(1);
-      expect(deps.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
-        lastPingedSlotKey: "2026-08-20#0",
-      }));
+      expect(deps.getExecutor).not.toHaveBeenCalled();
+      expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+      expect(getCodexUsage).not.toHaveBeenCalled();
     });
 
     it("does not fall back to the reactive ping when only the schedule is on", async () => {

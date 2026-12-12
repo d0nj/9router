@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   getRefreshLeadMs,
   isUnrecoverableRefreshError,
@@ -61,10 +62,12 @@ export function shouldRefreshCredentials(provider, credentials, nowMs = Date.now
 
 export function mergeProviderSpecificData(existing, next) {
   if (!next || typeof next !== "object") return existing;
-  return {
-    ...(existing || {}),
-    ...next,
-  };
+  const merged = { ...(existing || {}) };
+  for (const key of Object.keys(next)) {
+    if (next[key] === undefined) delete merged[key];
+    else merged[key] = next[key];
+  }
+  return merged;
 }
 
 export function mergeRefreshedCredentials(provider, currentCredentials, refreshedCredentials, nowMs = Date.now()) {
@@ -81,8 +84,10 @@ export function mergeRefreshedCredentials(provider, currentCredentials, refreshe
   const refreshToken = refreshedCredentials.refreshToken ?? currentCredentials?.refreshToken;
   if (refreshToken) next.refreshToken = refreshToken;
 
-  const idToken = refreshedCredentials.idToken ?? currentCredentials?.idToken;
-  if (idToken) next.idToken = idToken;
+  if (provider !== "codex") {
+    const idToken = refreshedCredentials.idToken ?? currentCredentials?.idToken;
+    if (idToken) next.idToken = idToken;
+  }
 
   if (refreshedCredentials.expiresIn) {
     next.expiresIn = refreshedCredentials.expiresIn;
@@ -93,7 +98,21 @@ export function mergeRefreshedCredentials(provider, currentCredentials, refreshe
 
   if (refreshedCredentials.projectId) next.projectId = refreshedCredentials.projectId;
 
-  if (refreshedCredentials.providerSpecificData) {
+  if (provider === "codex") {
+    const currentPs = currentCredentials?.providerSpecificData || {};
+    const refreshedPs = refreshedCredentials.providerSpecificData || {};
+    const scopes = Array.isArray(refreshedCredentials.scopes)
+      ? refreshedCredentials.scopes
+      : Array.isArray(refreshedPs.scopes)
+        ? refreshedPs.scopes
+        : currentPs.scopes;
+    const mergedPs = mergeProviderSpecificData(currentPs, refreshedPs);
+    if (currentPs.clientId) mergedPs.clientId = currentPs.clientId;
+    if (currentPs.authMethod) mergedPs.authMethod = currentPs.authMethod;
+    if (scopes !== undefined) mergedPs.scopes = scopes;
+    mergedPs.reauthRequired = undefined;
+    next.providerSpecificData = mergedPs;
+  } else if (refreshedCredentials.providerSpecificData) {
     next.providerSpecificData = mergeProviderSpecificData(
       currentCredentials?.providerSpecificData,
       refreshedCredentials.providerSpecificData
@@ -128,7 +147,14 @@ function getRefreshLockKey(provider, credentials) {
     credentials?.name ||
     credentials?.refreshToken?.slice?.(-16) ||
     "default";
-  return `${provider}:${stableId}`;
+  const clientId = credentials?.providerSpecificData?.clientId;
+  const baseKey = `${provider}:${stableId}:${clientId || ""}`;
+  if (provider !== "codex" || !credentials?.refreshToken) return baseKey;
+  const tokenFingerprint = createHash("sha256")
+    .update(String(credentials.refreshToken))
+    .digest("hex")
+    .slice(0, 32);
+  return `${baseKey}:${tokenFingerprint}`;
 }
 
 export async function withCredentialRefreshLock(provider, credentials, refreshFn) {

@@ -6,6 +6,7 @@ import { consumeCodexRateLimitResetCredit, getCodexRateLimitResetCredits } from 
 import { buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { refreshAndUpdateCredentials } from "../route.js";
+import { isChatGPTSharingConnection, isLegacyCodexConnection } from "open-sse/shared/chatgptSharing.js";
 
 const AUTH_EXPIRED_PATTERNS = ["expired", "authentication", "unauthorized", "401", "re-authorize"];
 
@@ -65,6 +66,11 @@ async function getCodexConnection(connectionId) {
 
   if (connection.provider !== "codex") {
     return { response: Response.json({ error: "Codex reset credits are only available for Codex connections." }, { status: 400 }) };
+  }
+
+  if (isChatGPTSharingConnection(connection) || isLegacyCodexConnection(connection)) {
+    const message = "Codex reset credits unavailable for ChatGPT sign-in";
+    return { response: Response.json({ error: message, message }, { status: 501 }) };
   }
 
   const isOAuth = connection.authType === "oauth";
@@ -145,13 +151,13 @@ export async function POST(request, { params }) {
 
     // Server-generated redeem id prevents client-controlled replay
     const redeemRequestId = crypto.randomUUID();
-    let consumeResult = await consumeCodexRateLimitResetCredit(connection.accessToken, redeemRequestId, proxyOptions);
+    let consumeResult = await consumeCodexRateLimitResetCredit(connection.accessToken, redeemRequestId, proxyOptions, connection.providerSpecificData);
 
     if (isOAuth && isAuthExpiredResult(consumeResult) && connection.refreshToken) {
       try {
         const retryResult = await refreshAndUpdateCredentials(connection, true, proxyOptions);
         connection = retryResult.connection;
-        consumeResult = await consumeCodexRateLimitResetCredit(connection.accessToken, redeemRequestId, proxyOptions);
+        consumeResult = await consumeCodexRateLimitResetCredit(connection.accessToken, redeemRequestId, proxyOptions, connection.providerSpecificData);
       } catch (retryError) {
         console.warn(`[Codex Reset Credits] force refresh failed: ${retryError.message}`);
       }

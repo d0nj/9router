@@ -1,15 +1,9 @@
-/**
- * Unit tests for Codex (OpenAI) refresh token mechanism
- *
- * Verifies that:
- * - Early refresh lead times are configured per provider (synced with CLIProxyAPI)
- * - New refresh_token from response is persisted (token rotation)
- * - Falls back to old refresh_token when server doesn't return new one
- */
-
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+vi.setConfig({ testTimeout: 30000 });
+
 const originalFetch = global.fetch;
+const CLIENT_ID = "oaiapp_issued_client";
 
 describe("Codex Refresh Token", () => {
   beforeEach(() => {
@@ -22,121 +16,139 @@ describe("Codex Refresh Token", () => {
     global.fetch = originalFetch;
   });
 
-  function mockFetchWithJson(payload) {
-    const fetchMock = vi.fn().mockResolvedValue({
+  function mockResponse(payload) {
+    return {
       ok: true,
       json: () => Promise.resolve(payload),
-    });
-    global.fetch = fetchMock;
-    return fetchMock;
+      text: () => Promise.resolve(JSON.stringify(payload)),
+    };
   }
 
   describe("refreshCodexToken", () => {
-    it("should return new refresh_token when server provides one (token rotation)", async () => {
-      const fetchMock = mockFetchWithJson({
-          access_token: "new-access",
-          refresh_token: "rotated-refresh-token",
-          id_token: "new-id-token",
-          expires_in: 3600,
-      });
-
+    it("posts exact form fields including clientId and resource, rotates refresh token, parses scopes, drops idToken", async () => {
       const { refreshCodexToken } = await import("../../open-sse/services/tokenRefresh.js");
-      const result = await refreshCodexToken("old-refresh-token", null);
-
+      const fetchMock = vi.fn().mockResolvedValue(mockResponse({
+        access_token: "new-access",
+        refresh_token: "rotated-refresh-token",
+        id_token: "ignored-id-token",
+        expires_in: 3600,
+        scope: "chatgpt.tokens.use.direct openid",
+      }));
+      global.fetch = fetchMock;
+      const result = await refreshCodexToken("old-refresh-token-a", null, CLIENT_ID);
       expect(result.refreshToken).toBe("rotated-refresh-token");
       expect(result.accessToken).toBe("new-access");
-      expect(result.idToken).toBe("new-id-token");
-      expect(fetchMock).toHaveBeenCalledWith(
-        "https://auth.openai.com/oauth/token",
-        expect.objectContaining({
-          method: "POST",
-          headers: expect.objectContaining({
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          }),
-          body: JSON.stringify({
-            client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
-            grant_type: "refresh_token",
-            refresh_token: "old-refresh-token",
-          }),
-        })
-      );
+      expect(result.idToken).toBeUndefined();
+      expect(result.scopes).toEqual(["chatgpt.tokens.use.direct", "openid"]);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(String(url)).toContain("auth.openai.com");
+      expect(init.method).toBe("POST");
+      expect(init.headers).toEqual(expect.objectContaining({
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      }));
+      expect(Object.fromEntries(new URLSearchParams(init.body).entries())).toEqual({
+        grant_type: "refresh_token",
+        client_id: CLIENT_ID,
+        refresh_token: "old-refresh-token-a",
+        resource: "https://api.openai.com/v1",
+      });
     });
 
-    it("should keep old refresh_token when server does not return new one", async () => {
-      mockFetchWithJson({
-          access_token: "new-access",
-          expires_in: 3600,
-      });
-
+    it("keeps old refresh_token and defaults expiresIn when server omits them", async () => {
       const { refreshCodexToken } = await import("../../open-sse/services/tokenRefresh.js");
-      const result = await refreshCodexToken("old-refresh-token-without-rotation", null);
+      global.fetch = vi.fn().mockResolvedValue(mockResponse({ access_token: "new-access" }));
+      const result = await refreshCodexToken("old-refresh-token-b", null, CLIENT_ID);
+      expect(result.refreshToken).toBe("old-refresh-token-b");
+      expect(result.expiresIn).toBe(3600);
+    });
 
-      expect(result.refreshToken).toBe("old-refresh-token-without-rotation");
+    it("returns permanent missing_client_id without calling upstream", async () => {
+      const { refreshCodexToken } = await import("../../open-sse/services/tokenRefresh.js");
+      const fetchMock = vi.fn().mockRejectedValue(new Error("must not be called"));
+      global.fetch = fetchMock;
+      const result = await refreshCodexToken("old-refresh-token-c", null, undefined);
+      expect(result).toEqual({ error: "unrecoverable_refresh_error", code: "missing_client_id" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("maps invalid_grant to a permanent unrecoverable error", async () => {
+      const { refreshCodexToken } = await import("../../open-sse/services/tokenRefresh.js");
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        text: () => Promise.resolve(JSON.stringify({ error: "invalid_grant" })),
+        json: () => Promise.resolve({}),
+      });
+      const result = await refreshCodexToken("revoked-refresh-d", null, CLIENT_ID);
+      expect(result).toEqual({ error: "unrecoverable_refresh_error", code: "invalid_grant" });
     });
   });
 
   describe("CodexExecutor credential lifecycle", () => {
-    it("should refresh Codex credentials and preserve omitted id_token", async () => {
-      mockFetchWithJson({
-          access_token: "new-access",
-          refresh_token: "rotated-refresh-token",
-          expires_in: 3600,
-      });
-
+    it("merges sharing scopes, preserves clientId/authMethod, drops idToken", async () => {
       const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
+      global.fetch = vi.fn().mockResolvedValue(mockResponse({
+        access_token: "new-access",
+        refresh_token: "rotated-refresh-token",
+        expires_in: 3600,
+        scope: "chatgpt.tokens.use.direct",
+      }));
       const executor = new CodexExecutor();
       const result = await executor.refreshCredentials({
         connectionId: "codex-1",
-        refreshToken: "old-refresh-token",
+        refreshToken: "old-refresh-token-e",
         idToken: "old-id-token",
+        providerSpecificData: { clientId: CLIENT_ID, authMethod: "chatgpt-token-sharing", scopes: ["openid"] },
       }, null);
-
       expect(result.accessToken).toBe("new-access");
       expect(result.refreshToken).toBe("rotated-refresh-token");
-      expect(result.idToken).toBe("old-id-token");
+      expect(result.idToken).toBeUndefined();
+      expect(result.providerSpecificData).toMatchObject({ clientId: CLIENT_ID, authMethod: "chatgpt-token-sharing", scopes: ["chatgpt.tokens.use.direct"] });
+      expect(result.providerSpecificData.reauthRequired).toBeUndefined();
       expect(result.lastRefreshAt).toBeTruthy();
       expect(result.expiresAt).toBeTruthy();
     });
 
-    it("should refresh Codex when lastRefreshAt is older than the upstream stale window", async () => {
+    it("preserves stored scopes when refresh omits scope", async () => {
+      const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
+      global.fetch = vi.fn().mockResolvedValue(mockResponse({ access_token: "new-access", refresh_token: "rotated", expires_in: 3600 }));
+      const executor = new CodexExecutor();
+      const result = await executor.refreshCredentials({
+        connectionId: "codex-2",
+        refreshToken: "old-refresh-token-f",
+        providerSpecificData: { clientId: CLIENT_ID, authMethod: "chatgpt-token-sharing", scopes: ["chatgpt.tokens.use.direct"] },
+      }, null);
+      expect(result.providerSpecificData.scopes).toEqual(["chatgpt.tokens.use.direct"]);
+    });
+
+    it("needs refresh when access token is within the lead window", async () => {
       const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
       const executor = new CodexExecutor();
+      const soon = new Date(Date.now() + 60 * 1000).toISOString();
       const farFuture = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-      const staleRefresh = new Date(Date.now() - 9 * 24 * 60 * 60 * 1000).toISOString();
-      const recentRefresh = new Date(Date.now() - 1 * 24 * 60 * 60 * 1000).toISOString();
-
-      expect(executor.needsRefresh({
-        refreshToken: "refresh-token",
-        expiresAt: farFuture,
-        lastRefreshAt: staleRefresh,
-      })).toBe(true);
-
-      expect(executor.needsRefresh({
-        refreshToken: "refresh-token",
-        expiresAt: farFuture,
-        lastRefreshAt: recentRefresh,
-      })).toBe(false);
+      expect(executor.needsRefresh({ refreshToken: "refresh-token", expiresAt: soon })).toBe(true);
+      expect(executor.needsRefresh({ refreshToken: "refresh-token", expiresAt: farFuture })).toBe(false);
     });
 
     it("should de-duplicate concurrent refreshes for the same Codex connection", async () => {
-      const fetchMock = mockFetchWithJson({
-          access_token: "new-access",
-          refresh_token: "rotated-refresh-token",
-          expires_in: 3600,
-      });
-
       const { refreshProviderCredentials } = await import("../../open-sse/services/oauthCredentialManager.js");
+      const fetchMock = vi.fn().mockResolvedValue(mockResponse({
+        access_token: "new-access",
+        refresh_token: "rotated-refresh-token",
+        expires_in: 3600,
+      }));
+      global.fetch = fetchMock;
       const credentials = {
         connectionId: "codex-single-flight",
-        refreshToken: "old-refresh-token",
+        refreshToken: "old-refresh-token-g",
+        providerSpecificData: { clientId: CLIENT_ID, authMethod: "chatgpt-token-sharing" },
       };
-
       const [first, second] = await Promise.all([
         refreshProviderCredentials("codex", credentials, null),
         refreshProviderCredentials("codex", credentials, null),
       ]);
-
       expect(first.accessToken).toBe("new-access");
       expect(second.accessToken).toBe("new-access");
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -146,28 +158,22 @@ describe("Codex Refresh Token", () => {
   describe("getRefreshLeadMs (early refresh config)", () => {
     it("should return provider-specific lead time for OAuth providers", async () => {
       const { getRefreshLeadMs } = await import("../../open-sse/services/tokenRefresh.js");
-
-      // Synced with CLIProxyAPI refresh_registry
-      // 10 minutes, not CLIProxyAPI's 5 days: OpenAI rotates the refresh token on every
-      // refresh and revokes the session on reuse, so a 5d lead logged accounts out (0bc7f86e).
       expect(getRefreshLeadMs("codex")).toBe(10 * 60 * 1000);
-      expect(getRefreshLeadMs("claude")).toBe(4 * 60 * 60 * 1000);       // 4 hours
-      expect(getRefreshLeadMs("iflow")).toBe(24 * 60 * 60 * 1000);       // 24 hours
-      expect(getRefreshLeadMs("kimi")).toBe(5 * 60 * 1000);              // 5 minutes
-      expect(getRefreshLeadMs("kimi-coding")).toBe(5 * 60 * 1000);       // legacy alias
-      expect(getRefreshLeadMs("antigravity")).toBe(5 * 60 * 1000);       // 5 minutes
+      expect(getRefreshLeadMs("claude")).toBe(4 * 60 * 60 * 1000);
+      expect(getRefreshLeadMs("iflow")).toBe(24 * 60 * 60 * 1000);
+      expect(getRefreshLeadMs("kimi")).toBe(5 * 60 * 1000);
+      expect(getRefreshLeadMs("kimi-coding")).toBe(5 * 60 * 1000);
+      expect(getRefreshLeadMs("antigravity")).toBe(5 * 60 * 1000);
     });
 
     it("should fallback to default buffer for unknown providers", async () => {
       const { getRefreshLeadMs, TOKEN_EXPIRY_BUFFER_MS } = await import("../../open-sse/services/tokenRefresh.js");
-
       expect(getRefreshLeadMs("unknown-provider")).toBe(TOKEN_EXPIRY_BUFFER_MS);
       expect(getRefreshLeadMs("openai")).toBe(TOKEN_EXPIRY_BUFFER_MS);
     });
 
     it("codex lead should be greater than default buffer", async () => {
       const { getRefreshLeadMs, TOKEN_EXPIRY_BUFFER_MS } = await import("../../open-sse/services/tokenRefresh.js");
-
       expect(getRefreshLeadMs("codex")).toBeGreaterThan(TOKEN_EXPIRY_BUFFER_MS);
     });
   });

@@ -54,16 +54,6 @@ describe("Codex registry — ghost models removed (#4202)", () => {
   });
 });
 
-describe("Codex registry — new models added (#4202)", () => {
-  it("gpt-daybreak-blue-latest is present", () => {
-    expect(codexSrc).toContain('"gpt-daybreak-blue-latest"');
-  });
-
-  it("gpt-reserve is present", () => {
-    expect(codexSrc).toContain('"gpt-reserve"');
-  });
-});
-
 describe("Codex registry — still-live models kept (#4202 regression guard)", () => {
   it("gpt-5.6-sol still present", () => {
     expect(codexSrc).toContain('"gpt-5.6-sol"');

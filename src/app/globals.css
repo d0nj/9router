@@ -323,8 +323,6 @@ input, textarea {
 
 /* macOS Vibrancy (legacy alias → Liquid Glass tokens) */
 .bg-vibrancy {
-  -webkit-backdrop-filter: blur(var(--lg-blur-strong)) saturate(var(--lg-saturate));
-  backdrop-filter: blur(var(--lg-blur-strong)) saturate(var(--lg-saturate));
   background-color: var(--lg-tint-strong);
   background-image: var(--lg-sheen);
 }
@@ -673,10 +671,9 @@ button:disabled,
    ============================================================ */
 :root {
   --lg-tint: rgba(255, 255, 255, 0.46);
-  --lg-tint-strong: rgba(255, 255, 255, 0.62);
+  --lg-tint-strong: #f5f4f3;
   --lg-tint-clear: rgba(255, 255, 255, 0.22);
-  --lg-blur: 22px;
-  --lg-blur-strong: 34px;
+  --lg-blur: 8px;
   --lg-saturate: 170%;
   --lg-brightness: 1.05;
   --lg-border: rgba(15, 23, 42, 0.08);
@@ -710,10 +707,8 @@ button:disabled,
 
 .dark {
   --lg-tint: rgba(44, 44, 46, 0.55);
-  --lg-tint-strong: rgba(32, 32, 34, 0.74);
+  --lg-tint-strong: #222223;
   --lg-tint-clear: rgba(44, 44, 46, 0.30);
-  --lg-blur: 24px;
-  --lg-blur-strong: 36px;
   --lg-saturate: 155%;
   --lg-brightness: 1.0;
   --lg-border: rgba(255, 255, 255, 0.085);
@@ -760,8 +755,6 @@ button:disabled,
 .lg-glass-strong {
   background-color: var(--lg-tint-strong);
   background-image: var(--lg-sheen-soft);
-  -webkit-backdrop-filter: blur(var(--lg-blur-strong)) saturate(var(--lg-saturate)) brightness(var(--lg-brightness));
-  backdrop-filter: blur(var(--lg-blur-strong)) saturate(var(--lg-saturate)) brightness(var(--lg-brightness));
   border: 1px solid var(--lg-border-strong);
   box-shadow: var(--lg-shadow), inset 0 1px 0 var(--lg-edge);
 }
@@ -776,6 +769,10 @@ button:disabled,
 .lg-pane-flow {
   background-color: var(--lg-pane-flow-tint);
   background-image: none;
+}
+.lg-mobile-sidebar .lg-pane {
+  background-color: var(--lg-tint-strong);
+  background-image: var(--lg-sheen-soft);
 }
 
 .lg-glass-clear {
@@ -800,7 +797,6 @@ button:disabled,
 /* Interaction: a slight tonal change, never a lift or a bevel */
 .lg-interactive {
   transition:
-    box-shadow 0.25s ease,
     background-color 0.2s ease,
     border-color 0.2s ease;
 }
@@ -851,6 +847,10 @@ button:disabled,
     radial-gradient(520px 400px at 52% 46%, rgba(255, 255, 255, 0.07), transparent 62%);
   animation: lg-poster-light 20s ease-in-out infinite alternate;
 }
+.lg-dashboard::before {
+  inset: 0;
+  animation: none;
+}
 :root:not(.dark) .lg-stage::before {
   background:
     radial-gradient(640px 480px at 84% 80%, rgba(125, 211, 252, 0.08), transparent 66%),
@@ -875,6 +875,7 @@ button:disabled,
   position: absolute;
   inset: 0;
   overflow: hidden;
+  contain: paint;
   pointer-events: none;
   z-index: -1;
 }
@@ -890,10 +891,7 @@ button:disabled,
 }
 .lg-blob {
   position: absolute;
-  border-radius: 9999px;
-  filter: blur(72px);
   opacity: 0.65;
-  will-change: transform;
 }
 .lg-blob-1 {
   width: 42rem; height: 42rem; top: -14rem; left: -10rem;
@@ -902,17 +900,18 @@ button:disabled,
 }
 .lg-blob-2 {
   width: 38rem; height: 38rem; top: -10rem; right: -12rem;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.45), transparent 65%);
+  background: radial-gradient(circle closest-side, rgba(255, 255, 255, 0.27), transparent);
   animation: lg-drift-b 40s ease-in-out infinite alternate;
 }
 .lg-blob-3 {
   width: 40rem; height: 40rem; top: 30%; left: 44%;
-  background: radial-gradient(circle, rgba(125, 211, 252, 0.16), transparent 65%);
+  background: radial-gradient(circle closest-side, rgba(125, 211, 252, 0.10), transparent);
   animation: lg-drift-c 46s ease-in-out infinite alternate;
 }
-.dark .lg-blob-1 { background: radial-gradient(circle, rgba(255, 170, 84, 0.15), transparent 65%); }
-.dark .lg-blob-2 { background: radial-gradient(circle, rgba(255, 255, 255, 0.05), transparent 65%); }
-.dark .lg-blob-3 { background: radial-gradient(circle, rgba(45, 212, 191, 0.14), transparent 65%); opacity: 0.45; }
+.dark .lg-blob-1 { background: radial-gradient(circle closest-side, rgba(255, 170, 84, 0.10), transparent); }
+.dark .lg-blob-2 { background: radial-gradient(circle closest-side, rgba(255, 255, 255, 0.03), transparent); }
+.dark .lg-blob-3 { background: radial-gradient(circle closest-side, rgba(45, 212, 191, 0.09), transparent); opacity: 0.45; }
+.lg-dashboard .lg-blob { animation: none; }
 
 @keyframes lg-drift-a {
   from { transform: translate3d(0, 0, 0) scale(1); }
@@ -934,11 +933,9 @@ button:disabled,
 }
 .lg-materialize { animation: lg-materialize 0.32s var(--lg-ease-spring) both; }
 
-/* Frosted page veil behind sheets and drawers */
 .lg-scrim {
-  background: color-mix(in srgb, #000 34%, transparent);
-  -webkit-backdrop-filter: blur(6px) saturate(120%);
-  backdrop-filter: blur(6px) saturate(120%);
+  background: rgb(0 0 0 / 54%);
+  animation: none;
 }
 
 /* Selection + focus ring tuned for glass */
@@ -984,6 +981,12 @@ button:disabled,
   .lg-blob { animation: none !important; }
   .lg-materialize { animation: none !important; }
   .lg-interactive { transition: none !important; }
+  .lg-glass,
+  .lg-glass-clear {
+    background-color: var(--lg-tint-strong);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 @supports not ((backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px))) {
   .lg-glass,
@@ -1032,10 +1035,8 @@ button:disabled,
   color: var(--color-brand-500);
 }
 
-/* Floating toast: frosted but keeps its semantic tint */
 .lg-toast {
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  backdrop-filter: blur(24px) saturate(160%);
+  background-color: color-mix(in srgb, var(--lg-toast-tint), var(--color-surface) 90%);
   box-shadow: var(--lg-shadow);
 }
 
@@ -1047,16 +1048,13 @@ button:disabled,
   background-color: rgba(255, 255, 255, 0.14);
 }
 
-/* Mobile tuning: lighter blur keeps scrolling smooth */
 @media (max-width: 768px) {
-  .lg-blob { filter: blur(52px); opacity: 0.45; }
-  .lg-glass { -webkit-backdrop-filter: blur(16px) saturate(160%); backdrop-filter: blur(16px) saturate(160%); }
-  .lg-glass-strong:not(.lg-pane) { -webkit-backdrop-filter: blur(22px) saturate(160%); backdrop-filter: blur(22px) saturate(160%); }
+  .lg-blob { opacity: 0.45; }
 }
 
 /* Unlayered material states (tailwind utilities can't override these) */
 .lg-glass-clear {
-  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 .lg-glass-clear:hover {
   background-color: rgba(255, 255, 255, 0.34);
@@ -1085,6 +1083,11 @@ button:disabled,
   }
   .lg-elevated {
     box-shadow: var(--lg-shadow-lift);
+  }
+  .lg-provider-list > * {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 66px;
+    overflow-clip-margin: 24px;
   }
 }
 
@@ -1132,21 +1135,13 @@ body {
   }
 }
 
-/* Reduced transparency also removes the scrim blur */
 @media (prefers-reduced-transparency: reduce) {
-  .lg-scrim,
-  .lg-menu {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
   .lg-menu {
     background-color: color-mix(in srgb, var(--color-surface) 96%, transparent);
     background-image: none;
   }
   .lg-toast {
     background-color: color-mix(in srgb, var(--color-surface) 95%, transparent);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }
 
@@ -1316,15 +1311,10 @@ html.lg-sidebar-open .lg-scroll-region {
   .lg-glass,
   .lg-glass-strong,
   .lg-glass-clear,
+  .lg-mobile-sidebar .lg-pane,
   .lg-surface {
     background-color: color-mix(in srgb, var(--color-surface) 96%, transparent);
     background-image: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-  .lg-scrim,
-  .lg-menu,
-  .lg-toast {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -1337,6 +1327,7 @@ html.lg-sidebar-open .lg-scroll-region {
   .lg-glass,
   .lg-glass-strong,
   .lg-glass-clear,
+  .lg-mobile-sidebar .lg-pane,
   .lg-surface,
   .lg-menu {
     border-color: color-mix(in srgb, var(--color-text-main) 38%, transparent);
@@ -1352,6 +1343,7 @@ html.lg-sidebar-open .lg-scroll-region {
   .lg-glass,
   .lg-glass-strong,
   .lg-glass-clear,
+  .lg-mobile-sidebar .lg-pane,
   .lg-surface,
   .lg-menu,
   .dark .lg-menu {
@@ -1360,13 +1352,6 @@ html.lg-sidebar-open .lg-scroll-region {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
     box-shadow: none;
-  }
-}
-@media (max-width: 768px) and (prefers-reduced-transparency: reduce) {
-  .lg-glass,
-  .lg-glass-strong {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {

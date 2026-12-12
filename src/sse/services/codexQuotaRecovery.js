@@ -13,6 +13,7 @@ import { getProviderConnections, updateProviderConnection } from "@/lib/localDb"
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { isModelLockActive, buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
 import { getCodexUsage } from "open-sse/services/usage.js";
+import { isChatGPTSharingConnection } from "open-sse/shared/chatgptSharing.js";
 import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/route.js";
 import * as log from "../utils/logger.js";
 
@@ -32,6 +33,7 @@ function buildProxyOptions(config) {
 }
 
 async function probeConnection(conn) {
+  if (isChatGPTSharingConnection(conn)) return false;
   let connection = conn;
   try {
     const proxyConfig = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
@@ -45,7 +47,7 @@ async function probeConnection(conn) {
     }
     if (!connection.accessToken) return false;
 
-    const usage = await getCodexUsage(connection.accessToken, proxyOptions);
+    const usage = await getCodexUsage(connection.accessToken, proxyOptions, connection.providerSpecificData);
     // A non-OK usage response carries a message, not limitReached. Treat any
     // answer other than an explicit "not limited" as a reason to keep the lock.
     if (usage?.limitReached !== false) return false;
@@ -70,6 +72,7 @@ async function probeConnection(conn) {
  */
 export async function recoverCodexRateLimitLocks(providerId, model) {
   if (providerId !== "codex") return false;
+  if (providerId === "codex") return false;
 
   try {
     const connections = await getProviderConnections({ provider: providerId, isActive: true });

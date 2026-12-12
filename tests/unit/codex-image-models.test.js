@@ -2,24 +2,23 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getModelsByProviderId, getModelType, isValidModel } from "../../open-sse/config/providerModels.js";
 import { getModelInfoCore } from "../../open-sse/services/model.js";
 import { handleImageGenerationCore } from "../../open-sse/handlers/imageGenerationCore.js";
+import codexImageAdapter from "../../open-sse/handlers/imageProviders/codex.js";
 
 const models = ["gpt-6-sol"];
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Codex GPT-6 image models", () => {
-  it.each(models)("exposes %s-image as an image model while retaining its chat entry", (model) => {
+  it.each(models)("does not expose %s-image as an image model while retaining its chat entry", (model) => {
     const catalog = getModelsByProviderId("codex");
-    expect(catalog.filter((entry) => entry.id === `${model}-image`)).toHaveLength(1);
-    expect(catalog.find((entry) => entry.id === `${model}-image`)).toMatchObject({
-      kind: "image",
-      capabilities: ["text2img", "edit"],
-      params: ["size", "quality", "background", "image_detail", "output_format"],
-    });
-    expect(isValidModel("cx", `${model}-image`)).toBe(true);
-    expect(getModelType("cx", `${model}-image`)).toBe("image");
+    expect(catalog.filter((entry) => entry.id === `${model}-image`)).toHaveLength(0);
+    expect(catalog.find((entry) => entry.id === `${model}-image`)).toBeUndefined();
+    expect(isValidModel("cx", `${model}-image`)).toBe(false);
+    expect(getModelType("cx", `${model}-image`)).toBeNull();
     expect(catalog.find((entry) => entry.id === model)).toBeDefined();
     expect(getModelType("cx", model)).not.toBe("image");
+    expect(codexImageAdapter.canUseCredentials({ accessToken: "test-token", providerSpecificData: { authMethod: "chatgpt-token-sharing" } })).toBe(false);
+    expect(codexImageAdapter.canUseCredentials({ accessToken: "test-token", providerSpecificData: { clientId: "oaiapp_x" } })).toBe(false);
   });
 
   it.each(models)("routes %s-image edits and streams image events", async (model) => {
@@ -70,7 +69,8 @@ describe("Codex GPT-6 image models", () => {
     expect(result.response.status).toBe(200);
     expect(result.response.headers.get("content-type")).toBe("text/event-stream");
     const [url, options] = fetchMock.mock.calls[0];
-    expect(url).toBe("https://chatgpt.com/backend-api/codex/responses");
+    expect(codexImageAdapter.canUseCredentials({ accessToken: "test-token" })).toBe(true);
+    expect(url).toBe("https://api.openai.com/v1/responses");
     const upstreamBody = JSON.parse(options.body);
     expect(upstreamBody.model).toBe(model);
     expect(upstreamBody.tools).toEqual([{

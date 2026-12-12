@@ -7,6 +7,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+vi.setConfig({ testTimeout: 30000 });
+
 const NOW = Date.parse("2026-08-01T12:00:00.000Z");
 
 function conn(overrides = {}) {

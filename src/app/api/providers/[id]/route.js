@@ -6,6 +6,7 @@ import {
   deleteProviderConnection,
 } from "@/models";
 import { toProviderConnectionResponse, usesAwsCredentialForm } from "@/lib/providerConnectionResponse";
+import { PROVIDER_OAUTH } from "open-sse/providers/index.js";
 
 function normalizeProxyConfig(body = {}) {
   const hasAnyProxyField =
@@ -172,6 +173,23 @@ export async function PUT(request, { params }) {
 export async function DELETE(request, { params }) {
   try {
     const { id } = await params;
+
+    const existing = await getProviderConnectionById(id).catch(() => null);
+    const psd = existing?.providerSpecificData || {};
+    if (existing?.provider === "codex" && psd.clientId && existing.refreshToken) {
+      try {
+        const revokeUrl = PROVIDER_OAUTH["codex"]?.revokeUrl || "https://auth.openai.com/api/accounts/oauth/revoke";
+        const res = await fetch(revokeUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: existing.refreshToken, token_type_hint: "refresh_token", client_id: psd.clientId }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) console.log("[codex revoke] status " + res.status);
+      } catch (err) {
+        console.log("[codex revoke] failed: " + (err?.name || "error"));
+      }
+    }
 
     const deleted = await deleteProviderConnection(id);
     if (!deleted) {

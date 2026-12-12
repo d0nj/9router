@@ -1,7 +1,7 @@
 // Ensure outbound fetch respects HTTP(S)_PROXY/ALL_PROXY in Node runtime
 import "open-sse/index.js";
 
-import { generatePKCE } from "../utils/pkce.js";
+import { generatePKCE, generateState } from "../utils/pkce.js";
 import { extractCodexAccountInfo, fetchKiroProfileArn } from "../providerHelpers.js";
 
 import claude from "./claude.js";
@@ -115,14 +115,17 @@ export async function generateAuthData(providerName, redirectUri, meta) {
   // Zed: codeVerifier carries the encoded RSA private key (from prepareConfig), not a PKCE verifier.
   const codeVerifier = config.privateKeyVerifier || pkceVerifier;
 
+  const nonce = providerName === "codex" ? (meta?.nonce || generateState()) : undefined;
+  const buildMeta = nonce ? { ...(meta || {}), nonce } : meta;
+
   let authUrl;
   if (provider.flowType === "device_code") {
     // Device code flow doesn't have auth URL upfront
     authUrl = null;
   } else if (provider.flowType === "authorization_code_pkce") {
-    authUrl = provider.buildAuthUrl(config, redirectUri, state, codeChallenge, meta || {});
+    authUrl = provider.buildAuthUrl(config, redirectUri, state, codeChallenge, buildMeta || {});
   } else {
-    authUrl = provider.buildAuthUrl(config, redirectUri, state, undefined, meta || {});
+    authUrl = provider.buildAuthUrl(config, redirectUri, state, undefined, buildMeta || {});
   }
 
   return {
@@ -139,6 +142,7 @@ export async function generateAuthData(providerName, redirectUri, meta) {
     // (exchangeTokens re-runs prepareConfig, which would otherwise mint a
     // different one). Absent for every other provider — purely additive.
     ...(config.systemId ? { systemId: config.systemId } : {}),
+    ...(nonce ? { nonce } : {}),
   };
 }
 
@@ -151,6 +155,11 @@ export async function exchangeTokens(providerName, code, redirectUri, codeVerifi
   const config = provider.prepareConfig
     ? await provider.prepareConfig(provider.config, meta || {})
     : provider.config;
+
+  if (providerName === "codex") {
+    const tokens = await provider.exchangeToken(config, code, redirectUri, codeVerifier, meta?.clientId);
+    return provider.mapTokens(tokens, meta || {});
+  }
 
   const tokens = await provider.exchangeToken(config, code, redirectUri, codeVerifier, state, meta || {});
 

@@ -9,24 +9,24 @@ import Header from "../Header";
 function getToastStyle(type) {
   if (type === "success") {
     return {
-      wrapper: "border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-400",
+      wrapper: "border-green-500/30 [--lg-toast-tint:var(--color-green-500)] text-green-700 dark:text-green-400",
       icon: "check_circle",
     };
   }
   if (type === "error") {
     return {
-      wrapper: "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400",
+      wrapper: "border-red-500/30 [--lg-toast-tint:var(--color-red-500)] text-red-600 dark:text-red-400",
       icon: "error",
     };
   }
   if (type === "warning") {
     return {
-      wrapper: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+      wrapper: "border-amber-500/30 [--lg-toast-tint:var(--color-amber-500)] text-amber-700 dark:text-amber-400",
       icon: "warning",
     };
   }
   return {
-    wrapper: "border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400",
+    wrapper: "border-blue-500/30 [--lg-toast-tint:var(--color-blue-500)] text-blue-600 dark:text-blue-400",
     icon: "info",
   };
 }
@@ -69,7 +69,7 @@ export default function DashboardLayout({ children }) {
   }, [sidebarOpen]);
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-bg lg-stage lg-app-shell">
+    <div className="flex h-dvh w-full overflow-hidden bg-bg lg-stage lg-dashboard lg-app-shell">
       <div className="lg-ambient" aria-hidden="true">
         <span className="lg-blob lg-blob-1" />
         <span className="lg-blob lg-blob-2" />

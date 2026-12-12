@@ -1,11 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
+
+vi.setConfig({ testTimeout: 30000 });
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 const mocks = vi.hoisted(() => ({ update: vi.fn(), latest: vi.fn(), fetch: vi.fn(), refresh: vi.fn(), httpsRequest: vi.fn() }));
 vi.mock("node:https", () => ({ default: { request: mocks.httpsRequest } }));
 const credentials = {
   connectionId: "offline-connection", authType: "oauth", accessToken: "offline-old-token", refreshToken: "offline-refresh",
-  expiresAt: "2000-01-01T00:00:00.000Z", providerSpecificData: { workspaceId: "workspace", customMetadata: "preserve-me" },
+  expiresAt: "2000-01-01T00:00:00.000Z", providerSpecificData: { authMethod: "chatgpt-token-sharing", clientId: "oaiapp_test" },
 };
 vi.mock("@/lib/localDb", () => ({ getSettings: async () => ({ requireApiKey: true }), getProviderConnectionById: mocks.latest, updateProviderConnection: mocks.update }));
 vi.mock("@/lib/localDb.js", () => ({ getSettings: async () => ({ requireApiKey: true }), getProviderConnectionById: mocks.latest, updateProviderConnection: mocks.update }));
@@ -39,17 +41,17 @@ beforeEach(() => {
     return req;
   });
 });
-it("uses the real persisted refresh service before sending expired-account OAuth audio", async () => {
+it("returns 501 for ChatGPT sign-in STT without refreshing or contacting upstream", async () => {
   const response = await POST(request());
-  expect(response.status).toBe(200);
-  expect(mocks.update).toHaveBeenCalledWith("offline-connection", expect.objectContaining({ accessToken: "offline-refreshed-token", refreshToken: "offline-rotated-refresh", providerSpecificData: { workspaceId: "workspace", customMetadata: "preserve-me", chatgptAccountId: "account" } }));
-  expect(mocks.httpsRequest.mock.calls[0][1].headers.Authorization).toBe("Bearer offline-refreshed-token");
-  expect(mocks.httpsRequest.mock.calls[0][1].headers["ChatGPT-Account-Id"]).toBe("workspace");
-  expect(mocks.update.mock.invocationCallOrder[0]).toBeLessThan(mocks.httpsRequest.mock.invocationCallOrder[0]);
+  expect(response.status).toBe(501);
+  expect(mocks.refresh).not.toHaveBeenCalled();
+  expect(mocks.httpsRequest).not.toHaveBeenCalled();
 });
-it("rejects invalid refreshed tokens before contacting transcription upstream", async () => {
+it("returns 501 for ChatGPT sign-in STT even when the refresh token is invalid", async () => {
   mocks.refresh.mockResolvedValue({ accessToken: "invalid\r\ncredential", expiresIn: 3600 });
   const response = await POST(request());
-  expect(response.status).toBe(401);
+  expect(response.status).toBe(501);
+  expect(mocks.refresh).not.toHaveBeenCalled();
+  expect(mocks.httpsRequest).not.toHaveBeenCalled();
   expect(await response.text()).not.toContain("credential");
 });

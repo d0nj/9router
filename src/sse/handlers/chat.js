@@ -8,7 +8,7 @@ import {
   isValidApiKey,
 } from "../services/auth.js";
 import { handleAntigravityQuotaError, clearAntigravityStrikes, getAntigravityQuotaModel } from "../services/antigravityQuota.js";
-import { getSettings } from "@/lib/localDb";
+import { getSettings, getProviderConnectionById } from "@/lib/localDb";
 import { getModelInfo, getComboModels } from "../services/model.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
@@ -25,7 +25,8 @@ import { detectFormatByEndpoint } from "open-sse/translator/formats.js";
 import { withProviderThinking } from "open-sse/translator/concerns/thinkingUnified.js";
 import { resolveSessionIdentity } from "open-sse/utils/sessionManager.js";
 import * as log from "../utils/logger.js";
-import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
+import { updateProviderCredentials, checkAndRefreshToken, persistCodexCredentials } from "../services/tokenRefresh.js";
+import { containsNonRetryableSharingCode } from "open-sse/shared/chatgptSharing.js";
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
@@ -280,6 +281,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     ? getAntigravityQuotaModel(model, withProviderThinking(body, providerThinking))
     : model;
 
+  if (provider === "codex" && (body?._compact === true || body?._isCompact === true || body?.compact === true)) {
+    return errorResponse(501, "Compact requests are not supported for ChatGPT sign-in");
+  }
+
   // Try with available accounts (fallback on errors)
   const excludeConnectionIds = new Set();
   let lastError = null;
@@ -310,6 +315,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
     // Account selection shown in the unified "▶" line (acc:...)
     const refreshedCredentials = await checkAndRefreshToken(provider, credentials);
+    if (provider === "codex" && refreshedCredentials?.providerSpecificData?.reauthRequired === true) {
+      excludeConnectionIds.add(credentials.connectionId);
+      lastError = "Codex connection requires re-authentication";
+      lastStatus = HTTP_STATUS.UNAUTHORIZED;
+      continue;
+    }
 
     // Ensure real project ID is available for providers that need it (P0 fix: cold miss)
     if ((provider === "antigravity" || provider === "gemini-cli") && !refreshedCredentials.projectId) {
@@ -320,6 +331,15 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         updateProviderCredentials(credentials.connectionId, { projectId: pid }).catch(() => { });
       }
     }
+
+    const codexConnectionId = credentials.connectionId || refreshedCredentials.connectionId || refreshedCredentials.id || null;
+    let codexGeneration = refreshedCredentials.lastRefreshAt ?? null;
+    let codexSnapshot = {
+      ...refreshedCredentials,
+      connectionId: codexConnectionId,
+      id: codexConnectionId,
+      providerSpecificData: { ...(refreshedCredentials.providerSpecificData || {}) },
+    };
 
     // Use shared chatCore
     const result = await handleChatCore({
@@ -355,7 +375,40 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       providerOverrides: (chatSettings.providerOverrides || {})[provider] || null,
       // Detect source format by endpoint + body
       sourceFormatOverride: request?.url ? detectFormatByEndpoint(new URL(request.url).pathname, body) : null,
+      onBeforeCredentialsRefresh: provider === "codex" ? async (creds) => {
+        const connectionId = creds?.connectionId || credentials.connectionId;
+        if (!connectionId) return null;
+        const latest = await getProviderConnectionById(connectionId).catch(() => null);
+        if (!latest) return null;
+        const latestMs = Date.parse(latest.lastRefreshAt || "");
+        const credsMs = Date.parse(creds?.lastRefreshAt || "");
+        const dbNewer = Number.isFinite(latestMs) && (!Number.isFinite(credsMs) || latestMs > credsMs);
+        if (dbNewer && latest.refreshToken && latest.refreshToken !== creds?.refreshToken) {
+          codexGeneration = latest.lastRefreshAt ?? null;
+          codexSnapshot = {
+            ...codexSnapshot,
+            accessToken: latest.accessToken,
+            refreshToken: latest.refreshToken,
+            expiresAt: latest.expiresAt || latest.tokenExpiresAt,
+            expiresIn: latest.expiresIn,
+            lastRefreshAt: latest.lastRefreshAt,
+            providerSpecificData: { ...(latest.providerSpecificData || {}) },
+          };
+          return {
+            accessToken: latest.accessToken,
+            refreshToken: latest.refreshToken,
+            expiresAt: latest.expiresAt || latest.tokenExpiresAt,
+            expiresIn: latest.expiresIn,
+            lastRefreshAt: latest.lastRefreshAt,
+            providerSpecificData: latest.providerSpecificData,
+          };
+        }
+        return null;
+      } : undefined,
       onCredentialsRefreshed: async (newCreds) => {
+        if (provider === "codex") {
+          return persistCodexCredentials(codexConnectionId, newCreds, codexSnapshot, { expectedLastRefreshAt: codexGeneration });
+        }
         await updateProviderCredentials(credentials.connectionId, {
           ...newCreds,
           existingProviderSpecificData: credentials.providerSpecificData,
@@ -378,6 +431,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       ? classifyClaudeError(result.status, result.error, result.response?.headers)
       : null;
     if (claudeError?.requestScoped) return result.response;
+    const sharingError = provider === "codex" && containsNonRetryableSharingCode(result.error || "");
+    if (sharingError) return result.response;
 
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;

@@ -49,7 +49,7 @@ export default function Tooltip({ text, children, position = "top", color }) {
       {style && createPortal(
         <div
           role="tooltip"
-          className={`pointer-events-none z-50 w-max max-w-56 rounded-[10px] border border-white/15 px-2.5 py-1.5 text-[11px] leading-snug text-white whitespace-normal backdrop-blur-xl shadow-[0_10px_30px_-10px_rgba(0,0,0,0.55)] lg-materialize ${color ? "" : "bg-neutral-900/85"}`}
+          className={`pointer-events-none z-50 w-max max-w-56 rounded-[10px] border border-white/15 px-2.5 py-1.5 text-[11px] leading-snug text-white whitespace-normal shadow-[0_10px_30px_-10px_rgba(0,0,0,0.55)] lg-materialize ${color ? "" : "bg-neutral-900/95"}`}
           style={{ ...style, ...(color ? { backgroundColor: color } : {}) }}
         >
           {text}

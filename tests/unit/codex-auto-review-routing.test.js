@@ -19,21 +19,24 @@ describe("codex auto-review routing (#1398)", () => {
     });
   });
 
-  it("exposes Codex auto-review as a review-quota Codex model", () => {
+  it("does not expose Codex auto-review as a review-quota Codex model", () => {
     const autoReview = getProviderModels("cx").find(
       (model) => model.id === "codex-auto-review",
     );
 
-    expect(autoReview).toBeTruthy();
-    expect(autoReview.name).toBe("Codex Auto Review");
-    expect(getModelQuotaFamily("cx", "codex-auto-review")).toBe("review");
+    expect(autoReview).toBeUndefined();
+    expect(getProviderModels("cx").some((model) => model.id.endsWith("-review"))).toBe(false);
+    expect(getModelQuotaFamily("cx", "codex-auto-review")).toBe("normal");
   });
 
   // getModelUpstreamId strips CODEX_REVIEW_SUFFIX from unregistered "cx" ids, which would send
   // "codex-auto" upstream. This model is not a derived review variant, so it must go out verbatim.
-  it("forwards the id upstream without stripping the -review suffix", () => {
+  it("does not forward the -review id upstream", () => {
     expect(getModelUpstreamId("cx", "codex-auto-review")).toBe(
-      "codex-auto-review",
+      "codex-auto",
+    );
+    expect(getModelUpstreamId("cx", "gpt-5.6-terra-review")).toBe(
+      "gpt-5.6-terra",
     );
   });
 

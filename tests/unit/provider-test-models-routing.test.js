@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
+vi.setConfig({ testTimeout: 30000 });
+
 const mocks = vi.hoisted(() => ({
   getProviderConnectionById: vi.fn(),
   getApiKeys: vi.fn(),

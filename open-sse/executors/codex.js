@@ -1,5 +1,4 @@
 import { BaseExecutor } from "./base.js";
-import { CODEX_DEFAULT_INSTRUCTIONS } from "../config/codexInstructions.js";
 import { PROVIDERS } from "../config/providers.js";
 import {
   refreshProviderCredentials,
@@ -7,7 +6,7 @@ import {
 } from "../services/oauthCredentialManager.js";
 import { normalizeResponsesInput } from "../translator/formats/responsesApi.js";
 import { fetchImageAsBase64 } from "../translator/concerns/image.js";
-import { getModelUpstreamId, getProviderModels } from "../config/providerModels.js";
+import { getModelUpstreamId } from "../config/providerModels.js";
 import { getThinkingLevels } from "../providers/thinkingLevels.js";
 import { DEFAULT_RETRY_CONFIG, HTTP_STATUS, resolveRetryEntry } from "../config/runtimeConfig.js";
 import { dbg } from "../utils/debugLog.js";
@@ -15,6 +14,7 @@ import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
 import { readResponsesJsonChunk, ResponsesJsonIdleTimeoutError } from "../utils/responsesJsonIdleTimeout.js";
 import { errorResponse } from "../utils/error.js";
+import { containsNonRetryableSharingCode } from "../shared/chatgptSharing.js";
 
 // SSE error patterns inside 200-OK bodies. Some retry same account first; capacity rotates accounts.
 const CODEX_SSE_RETRY_PATTERNS = ["server_is_overloaded", "service_unavailable_error"];
@@ -35,10 +35,6 @@ const CODEX_SSE_USER_OUTPUT_PATTERNS = [
 ];
 const CODEX_SSE_PEEK_BYTES = 256 * 1024;
 const CODEX_MODEL_CAPACITY_MESSAGE = "Selected model is at capacity. Please try a different model.";
-function isCodexResponsesLiteModel(model) {
-  const baseId = String(model || "").replace(/\([^()]+\)\s*$/, "");
-  return getProviderModels("cx").some((entry) => entry.id === baseId && entry.responsesLite === true);
-}
 
 // Server-generated item id prefixes that Codex /responses cannot resolve when store=false
 const SERVER_ID_PATTERN = /^(rs|fc|resp|msg)_/;
@@ -71,14 +67,13 @@ function convertSystemToDeveloperRole(body) {
 }
 
 // Strip server-generated item IDs (rs_/fc_/resp_/msg_) from input — avoids 404 with store=false
-function stripStoredItemReferences(body, preserveLitePrefix = false) {
+function stripStoredItemReferences(body) {
   if (!Array.isArray(body.input)) return;
   body.input = body.input.filter((item) => {
     if (typeof item === "string" && SERVER_ID_PATTERN.test(item)) return false;
     if (item && typeof item === "object" && !Array.isArray(item)) {
       if (item.type === "item_reference") return false;
-      if (typeof item.id === "string" && SERVER_ID_PATTERN.test(item.id)
-        && !(preserveLitePrefix && item.role === "developer" && item.id.startsWith("msg_"))) delete item.id;
+      if (typeof item.id === "string" && SERVER_ID_PATTERN.test(item.id)) delete item.id;
     }
     return true;
   });
@@ -142,11 +137,11 @@ function normalizeCodexTools(body) {
 
 // Resolve prompt-cache session id: client session → assistant-text-hash → workspaceId → connection
 function resolveCacheSessionId(body, credentials) {
+  if (credentials?.providerSessionId) return credentials.providerSessionId;
   return resolveSessionId({
     headers: credentials?.rawHeaders,
     body,
     connectionId: credentials?.connectionId,
-    workspaceId: credentials?.providerSpecificData?.workspaceId,
     scope: "codex"
   });
 }
@@ -154,7 +149,6 @@ function resolveCacheSessionId(body, credentials) {
 function normalizeReasoningEffort(model, value) {
   const supportedLevels = getThinkingLevels("codex", model);
   if (supportedLevels?.includes(value)) return value;
-  if (isCodexResponsesLiteModel(model) && (value === "none" || value === "minimal")) return "low";
   if (value === "ultra" && supportedLevels?.includes("max")) return "max";
   if (value === "max" || value === "ultra") return "xhigh";
   return value;
@@ -250,6 +244,7 @@ function classifyCodexBootstrapFrame(frame) {
   const eventType = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() || payload?.type || "";
   const errorBody = extractCodexBootstrapErrorBody(payload, eventType);
   if (errorBody || eventType === "error" || eventType === "response.failed") {
+    if (containsNonRetryableSharingCode(frame)) return { kind: "terminal" };
     const matched = codexOverloadPattern(errorBody);
     if (matched) return { kind: "overload", matched, message: extractSseErrorMessage(frame, matched) };
     return { kind: "terminal" };
@@ -278,39 +273,30 @@ function codexSseErrorResponse(status, message) {
 export class CodexExecutor extends BaseExecutor {
   constructor() {
     super("codex", PROVIDERS.codex);
-    this._currentSessionId = null;
   }
 
-  /**
-   * Override headers to add codex-specific identity headers.
-   * transformRequest runs BEFORE buildHeaders, sets this._currentSessionId.
-   */
   buildHeaders(credentials, stream = true, _url = null, model = null, body = null) {
     const headers = super.buildHeaders(credentials, stream);
-    if (isCodexResponsesLiteModel(model && getModelUpstreamId("cx", model)) && !body?.tools?.some?.(tool => tool?.type === "web_search")) {
-      headers["x-openai-internal-codex-responses-lite"] = "true";
-    }
-    headers["session_id"] = this._currentSessionId || credentials?.connectionId || "default";
-    // Identify client type to Codex backend (matches official codex CLI)
-    if (!headers["originator"]) headers["originator"] = "codex_cli_rs";
-    // Account/workspace binding header — required when multiple Codex accounts
-    // are configured. OAuth import stores ChatGPT account ID as chatgptAccountId;
-    // older/custom rows may use workspaceId/accountId. Prefer explicit workspaceId
-    // but fall back to chatgptAccountId so requests don't cross-bind to the wrong
-    // OpenAI account and surface as token_invalid after adding another account.
-    const accountId =
-      credentials?.providerSpecificData?.workspaceId ||
-      credentials?.providerSpecificData?.chatgptAccountId ||
-      credentials?.providerSpecificData?.accountId;
-    if (typeof accountId === "string" && accountId && !headers["ChatGPT-Account-ID"]) {
-      headers["ChatGPT-Account-ID"] = accountId;
-    }
+    delete headers["originator"];
+    delete headers["Originator"];
+    delete headers["version"];
+    delete headers["Version"];
+    delete headers["User-Agent"];
+    delete headers["user-agent"];
+    delete headers["ChatGPT-Account-ID"];
+    delete headers["ChatGPT-Account-Id"];
+    delete headers["chatgpt-account-id"];
+    delete headers["session_id"];
+    delete headers["x-openai-internal-codex-responses-lite"];
+    const sessionId = credentials?.providerSessionId || body?.prompt_cache_key || resolveCacheSessionId(body || {}, credentials) || credentials?.connectionId || "default";
+    headers["session-id"] = sessionId;
+    headers["thread-id"] = sessionId;
+    headers["x-client-request-id"] = sessionId;
     return headers;
   }
 
   buildUrl(model, stream, urlIndex = 0, credentials = null) {
-    const base = super.buildUrl(model, stream, urlIndex, credentials);
-    return this._isCompact ? `${base}/compact` : base;
+    return super.buildUrl(model, stream, urlIndex, credentials);
   }
 
   async refreshCredentials(credentials, log) {
@@ -345,9 +331,17 @@ export class CodexExecutor extends BaseExecutor {
   }
 
   async execute(args) {
+    const psd = args.credentials?.providerSpecificData;
+    if (args.credentials && (args.credentials.reauthRequired === true || psd?.reauthRequired === true || (psd && typeof psd === "object" && !psd.clientId && psd.authMethod !== "chatgpt-token-sharing"))) {
+      throw new Error("Codex connection requires re-authentication");
+    }
+    if (args.body?._compact || args.body?._isCompact || args.body?.compact === true) {
+      throw new Error("Compact requests are not supported for ChatGPT sign-in");
+    }
+    if (args.providerSessionId && args.credentials) args.credentials.providerSessionId = args.providerSessionId;
     const imgCount = Array.isArray(args.body?.input) ? args.body.input.reduce((n, it) => n + (Array.isArray(it.content) ? it.content.filter(c => c.type === "image_url").length : 0), 0) : 0;
     const inputLen = Array.isArray(args.body?.input) ? args.body.input.length : 0;
-    dbg("CODEX", `execute start | inputItems=${inputLen} | images=${imgCount} | sessionId=${this._currentSessionId || "pending"}`);
+    dbg("CODEX", `execute start | inputItems=${inputLen} | images=${imgCount} | sessionId=${args.providerSessionId || "pending"}`);
     if (imgCount > 0) {
       const t0 = Date.now();
       await this.prefetchImages(args.body);
@@ -546,125 +540,62 @@ export class CodexExecutor extends BaseExecutor {
    * Image fetching is handled separately in prefetchImages() so this stays sync.
    */
   transformRequest(model, body, stream, credentials) {
-    this._isCompact = !!body._compact;
+    if (body._compact || body._isCompact || body.compact === true) {
+      throw new Error("Compact requests are not supported for ChatGPT sign-in");
+    }
     delete body._compact;
-    // Resolve conversation-stable session_id (priority: body → assistant-text → workspace → machine)
-    this._currentSessionId = resolveCacheSessionId(body, credentials);
-    // Convert string input to array format (Codex API requires input as array)
+    delete body._isCompact;
+    delete body.compact;
+    delete body._autoCodexWebSearch;
+    const sessionId = resolveCacheSessionId(body, credentials);
     const normalized = normalizeResponsesInput(body.input);
     if (normalized) body.input = normalized;
-    const upstreamModel = getModelUpstreamId("cx", body.model || model);
-    // Register hosted search before choosing transport; Lite cannot execute it.
-    const autoWebSearch = body._autoCodexWebSearch === true;
-    delete body._autoCodexWebSearch;
-    if (autoWebSearch && !body.tools?.some?.(tool => tool?.type === "web_search")) {
-      body.tools = [...(Array.isArray(body.tools) ? body.tools : []), { type: "web_search" }];
+    const requestedModel = body.model || model;
+    let variantTier = null;
+    if (typeof requestedModel === "string" && requestedModel.endsWith("-ultrafast")) variantTier = "ultrafast";
+    else if (typeof requestedModel === "string" && requestedModel.endsWith("-fast")) variantTier = "priority";
+    let upstreamModel = getModelUpstreamId("cx", requestedModel);
+    if (typeof upstreamModel === "string" && upstreamModel.endsWith("-ultrafast")) {
+      variantTier = "ultrafast";
+      upstreamModel = upstreamModel.slice(0, -"-ultrafast".length);
+    } else if (typeof upstreamModel === "string" && upstreamModel.endsWith("-fast")) {
+      variantTier = "priority";
+      upstreamModel = upstreamModel.slice(0, -"-fast".length);
     }
-    // Hosted search cannot run from a Lite input prefix. When switching to
-    // regular Responses, move all prefixed tools without duplicating definitions.
-    let convertedLitePrefix = false;
-    if (isCodexResponsesLiteModel(upstreamModel) && Array.isArray(body.input)
-      && (body.tools?.some?.(tool => tool?.type === "web_search")
-        || body.input.some(item => item?.type === "additional_tools" && item.tools?.some?.(tool => tool?.type === "web_search")))) {
-      const tools = Array.isArray(body.tools) ? [...body.tools] : [];
-      const seen = new Set(tools.map(tool => `${tool?.type}:${tool?.name || tool?.function?.name || ""}`));
-      for (const item of body.input) {
-        if (item?.type !== "additional_tools" || !Array.isArray(item.tools)) continue;
-        for (const tool of item.tools) {
-          const name = `${tool?.type}:${tool?.name || tool?.function?.name || ""}`;
-          if (!seen.has(name)) { tools.push(tool); seen.add(name); }
-        }
-      }
-      body.tools = tools;
-      convertedLitePrefix = body.input.some(item => item?.type === "additional_tools");
-      body.input = body.input.filter(item => item?.type !== "additional_tools");
-    }
-    const responsesLite = isCodexResponsesLiteModel(upstreamModel)
-      && !body.tools?.some?.(tool => tool?.type === "web_search");
-
-    // Ensure input is present and non-empty (Codex API rejects empty input)
     if (!body.input || (Array.isArray(body.input) && body.input.length === 0)) {
       body.input = [{ type: "message", role: "user", content: [{ type: "input_text", text: "..." }] }];
     }
-
-    // Keep system prompts in body.input as role=developer so they stay in the cacheable prefix
     convertSystemToDeveloperRole(body);
-    // Strip server-generated item IDs (rs_/fc_/resp_/msg_) — Codex /responses can't resolve when store=false
-    stripStoredItemReferences(body, responsesLite);
-    // Flatten function tools + drop unsupported types
+    stripStoredItemReferences(body);
     normalizeCodexTools(body);
-
-    // Ensure streaming is enabled (Codex API requires it)
     body.stream = true;
-
-    // If no instructions provided, inject default Codex instructions
-    if (!responsesLite && !convertedLitePrefix && (!body.instructions || body.instructions.trim() === "")) {
-      body.instructions = CODEX_DEFAULT_INSTRUCTIONS;
-    }
-
-    // Ensure store is false (Codex requirement)
     body.store = false;
-
-    // Inject prompt_cache_key for stable Codex prompt caching
-    if (!body.prompt_cache_key && this._currentSessionId) {
-      body.prompt_cache_key = this._currentSessionId;
-    }
-
-    // Map virtual Codex review models to the upstream Codex model before suffix parsing.
+    if (!body.prompt_cache_key && sessionId) body.prompt_cache_key = sessionId;
     body.model = upstreamModel;
-
-    if (responsesLite) {
-      // Codex 0.155 carries tools and instructions as input prefix items.
-      const input = Array.isArray(body.input) ? body.input : [body.input];
-      const hasLitePrefix = input.some((item) => item?.type === "additional_tools");
-      if (!hasLitePrefix) {
-        const instructions = typeof body.instructions === "string" && body.instructions.trim()
-          ? body.instructions : CODEX_DEFAULT_INSTRUCTIONS;
-        const prefix = [{ type: "additional_tools", role: "developer", tools: Array.isArray(body.tools) ? body.tools : [] }];
-        if (instructions) {
-          prefix.push({ type: "message", role: "developer", content: [{ type: "input_text", text: instructions }] });
-        }
-        input.unshift(...prefix);
-      }
-      body.input = input;
-      body.instructions = "";
-      body.tools = null;
-      body.tool_choice ||= "auto";
-      body.parallel_tool_calls = false;
-    } else {
-      delete body.parallel_tool_calls;
-    }
-
-    // Extract thinking level from model name suffix
-    // e.g., gpt-5.3-codex-high → high, gpt-5.3-codex → medium (default)
-    const effortLevels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+    if (variantTier) body.service_tier = variantTier;
+    delete body.parallel_tool_calls;
+    const effortLevels = ["none", "minimal", "low", "medium", "high", "xhigh"];
     let modelEffort = null;
     for (const level of effortLevels) {
-      if (body.model.endsWith(`-${level}`)) {
+      if (typeof body.model === "string" && body.model.endsWith("-" + level)) {
         modelEffort = level;
-        // Strip suffix from model name for actual API call
-        body.model = body.model.replace(`-${level}`, '');
+        body.model = body.model.slice(0, -("-" + level).length);
         break;
       }
     }
-
-    // Priority: explicit reasoning.effort > reasoning_effort param > model suffix > default (medium)
     if (!body.reasoning) {
-      const effort = normalizeReasoningEffort(body.model, body.reasoning_effort || modelEffort || (responsesLite ? 'medium' : 'low'));
-      body.reasoning = responsesLite ? { effort } : { effort, summary: "auto" };
+      const effort = normalizeReasoningEffort(body.model, body.reasoning_effort || modelEffort || "low");
+      body.reasoning = { effort, summary: "auto" };
     } else {
       body.reasoning.effort = normalizeReasoningEffort(body.model, body.reasoning.effort);
-      if (!responsesLite && !body.reasoning.summary) body.reasoning.summary = "auto";
+      if (!body.reasoning.summary) body.reasoning.summary = "auto";
     }
-    if (responsesLite) body.reasoning.context = "all_turns";
     delete body.reasoning_effort;
-
-    // Include reasoning encrypted content (required by Codex backend for reasoning models)
-    if (body.reasoning && body.reasoning.effort && body.reasoning.effort !== 'none') {
-      body.include = ["reasoning.encrypted_content"];
+    if (body.reasoning && body.reasoning.effort && body.reasoning.effort !== "none") {
+      const include = Array.isArray(body.include) ? body.include : [];
+      if (!include.includes("reasoning.encrypted_content")) include.push("reasoning.encrypted_content");
+      body.include = include;
     }
-
-    // Remove unsupported parameters for Codex API
     delete body.temperature;
     delete body.top_p;
     delete body.frequency_penalty;
@@ -675,22 +606,18 @@ export class CodexExecutor extends BaseExecutor {
     delete body.seed;
     delete body.max_tokens;
     delete body.max_completion_tokens;
-    delete body.max_output_tokens; // Responses API clients send this but Codex rejects it
-    delete body.user; // Cursor sends this but Codex doesn't support it
-    delete body.prompt_cache_retention; // Cursor sends this but Codex doesn't support it
-    delete body.metadata; // Cursor sends this but Codex doesn't support it
-    delete body.stream_options; // Cursor sends this but Codex doesn't support it
-    delete body.safety_identifier; // Droid CLI sends this but Codex doesn't support it
-    delete body.previous_response_id; // store=false → backend can't resolve previous resp; avoid 404
-
+    delete body.max_output_tokens;
+    delete body.user;
+    delete body.prompt_cache_retention;
+    delete body.metadata;
+    delete body.stream_options;
+    delete body.safety_identifier;
+    delete body.previous_response_id;
     if (body.service_tier === "fast") body.service_tier = "priority";
-    if (body.service_tier && body.service_tier !== "priority") delete body.service_tier;
-
-    // Final allowlist filter — strip any unknown field that could trigger upstream "routing_unsupported"
+    if (body.service_tier && body.service_tier !== "priority" && body.service_tier !== "ultrafast") delete body.service_tier;
     for (const k of Object.keys(body)) {
       if (!RESPONSES_API_ALLOWLIST.has(k)) delete body[k];
     }
-
     return body;
   }
 }

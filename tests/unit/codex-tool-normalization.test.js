@@ -307,9 +307,9 @@ describe("CodexExecutor tool normalization", () => {
   });
 
   it.each([
-    { model: "gpt-6.2-sol", lite: true },
-    { model: "gpt-6.2-astra", lite: false },
-  ])("sanitizes unsupported schema constraints in serialized outbound tools for $model", ({ model, lite }) => {
+    { model: "gpt-6.2-sol" },
+    { model: "gpt-6.2-astra" },
+  ])("sanitizes unsupported schema constraints in serialized outbound tools for $model", ({ model }) => {
     const executor = new CodexExecutor();
     const patterns = {
       scriptName: "^(?!\\.\\.?$)[a-z0-9-]+$",
@@ -345,9 +345,7 @@ describe("CodexExecutor tool normalization", () => {
       providerSpecificData: {},
     });
 
-    const outboundTools = lite
-      ? body.input.find((item) => item?.type === "additional_tools")?.tools
-      : body.tools;
+    const outboundTools = body.tools;
     expect(outboundTools).toBeDefined();
     const serialized = JSON.stringify(outboundTools);
     const parsed = JSON.parse(serialized);

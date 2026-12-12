@@ -4,6 +4,7 @@
 import * as log from "../utils/logger.js";
 import { getRefreshLeadMs } from "open-sse/services/tokenRefresh.js";
 import { getCredentialExpiryMs } from "open-sse/services/oauthCredentialManager.js";
+import { isChatGPTSharingConnection, isLegacyCodexConnection } from "open-sse/shared/chatgptSharing.js";
 
 /** Refresh when expiry is within 30 minutes (or the provider on-request lead, whichever larger). */
 export const BACKGROUND_REFRESH_LEAD_MS = 30 * 60 * 1000;
@@ -55,6 +56,12 @@ export function selectConnectionsNeedingRefresh(connections, nowMs = Date.now())
     const authType = String(conn.authType || "").toLowerCase().replace(/_/g, "");
     if (authType !== "oauth") continue;
     if (!conn.refreshToken) continue;
+    if (conn.provider === "codex") {
+      if (conn.providerSpecificData?.reauthRequired === true) continue;
+      if (!conn.providerSpecificData?.clientId) continue;
+      if (isLegacyCodexConnection(conn)) continue;
+      if (!isChatGPTSharingConnection(conn)) continue;
+    }
 
     const expiresAtMs = getCredentialExpiryMs(conn);
     if (expiresAtMs === null) continue;

@@ -1,5 +1,7 @@
 import { getProviderConnections, updateProviderConnection } from "@/lib/localDb.js";
 import { getExecutor } from "open-sse/index.js";
+import { isChatGPTSharingConnection, isLegacyCodexConnection, isReauthRequiredConnection } from "open-sse/shared/chatgptSharing.js";
+import { refreshCodexAndPersist } from "@/sse/services/tokenRefresh.js";
 
 async function persistRefreshedCredentials(connection, newCredentials) {
   const updateData = {};
@@ -41,7 +43,10 @@ export async function POST(request) {
     }
 
     const connections = await getProviderConnections({ provider });
-    const connection = connections.find(c => c.isActive !== false);
+    const eligibleConnections = provider === "codex"
+      ? connections.filter(c => c.isActive !== false && isChatGPTSharingConnection(c) && !isLegacyCodexConnection(c) && !isReauthRequiredConnection(c))
+      : connections.filter(c => c.isActive !== false);
+    const connection = eligibleConnections[0];
     if (!connection) {
       return Response.json({ success: false, error: `No active connection for provider: ${provider}` }, { status: 400 });
     }
@@ -64,13 +69,20 @@ export async function POST(request) {
 
     let { response } = await executor.execute({ model, body, stream, credentials });
 
-    // Auto-refresh token on 401/403 and retry (same as chatCore.js)
     if (response.status === 401 || response.status === 403) {
-      const newCredentials = await executor.refreshCredentials(credentials, console);
-      if (newCredentials?.accessToken || newCredentials?.copilotToken) {
-        Object.assign(credentials, newCredentials);
-        await persistRefreshedCredentials(connection, newCredentials);
-        ({ response } = await executor.execute({ model, body, stream, credentials }));
+      if (provider === "codex") {
+        const result = await refreshCodexAndPersist(connection);
+        if (result.success && result.credentials?.accessToken) {
+          Object.assign(credentials, result.credentials);
+          ({ response } = await executor.execute({ model, body, stream, credentials }));
+        }
+      } else {
+        const newCredentials = await executor.refreshCredentials(credentials, console);
+        if (newCredentials?.accessToken || newCredentials?.copilotToken) {
+          Object.assign(credentials, newCredentials);
+          await persistRefreshedCredentials(connection, newCredentials);
+          ({ response } = await executor.execute({ model, body, stream, credentials }));
+        }
       }
     }
 

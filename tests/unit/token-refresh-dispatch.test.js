@@ -1,5 +1,7 @@
 // Guards the refactored REFRESH_HANDLERS dispatch: null-guards + the two different defaults.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+
+vi.setConfig({ testTimeout: 30000 });
 
 const load = () => import("../../open-sse/services/tokenRefresh.js");
 

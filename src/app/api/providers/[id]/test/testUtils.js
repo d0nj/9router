@@ -10,7 +10,6 @@ import { probeBedrockCredentials } from "open-sse/executors/bedrock.js";
 import { resolveOllamaLocalHost, PROVIDERS } from "open-sse/config/providers.js";
 import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { buildKiroIdentityHeaders } from "open-sse/shared/kiroIdentity.js";
-import { CODEX_CLI_VERSION } from "open-sse/config/appConstants.js";
 import { GROK_CLI_PAGER_USER_AGENT, GROK_CLI_VERSION } from "open-sse/config/grokCli.js";
 import {
   NOUS_CHAT_COMPLETIONS_URL,
@@ -35,20 +34,19 @@ import {
 } from "@/lib/oauth/constants/oauth";
 import { buildClineHeaders } from "@/shared/utils/clineAuth";
 import { hasWebIdentityProbe, fetchWebIdentity } from "open-sse/services/webIdentity.js";
+import { fetchChatGPTModels } from "open-sse/shared/chatgptModels.js";
+import { isChatGPTSharingConnection } from "open-sse/shared/chatgptSharing.js";
+import { refreshCodexAndPersist } from "@/sse/services/tokenRefresh.js";
 
 // OAuth provider test endpoints
 const OAUTH_TEST_CONFIG = {
   claude: { checkExpiry: true, refreshable: true },
   codex: {
-    url: "https://chatgpt.com/backend-api/codex/responses",
-    method: "POST",
+    url: "https://api.openai.com/v1/models",
+    method: "GET",
     authHeader: "Authorization",
     authPrefix: "Bearer ",
-    extraHeaders: { "Content-Type": "application/json", "originator": "codex_cli_rs", "User-Agent": `codex_cli_rs/${CODEX_CLI_VERSION}` },
-    // Minimal invalid body — triggers fast 400 without consuming quota
-    body: JSON.stringify({ model: "gpt-5.3-codex", input: [], stream: false, store: false }),
-    // 400 (bad request) means auth succeeded; only 401/403 means token is bad
-    acceptStatuses: [400],
+    extraHeaders: { "Accept": "application/json" },
     refreshable: true,
   },
   "gemini-cli": {
@@ -414,6 +412,40 @@ async function testOAuthConnection(connection, effectiveProxy = null) {
   // Cursor uses protobuf API - can only verify token exists, not test endpoint
   if (config.tokenExists) {
     return { valid: true, error: null, refreshed: false, newTokens: null };
+  }
+
+  if (connection.provider === "codex") {
+    if (!isChatGPTSharingConnection(connection) || connection.providerSpecificData?.reauthRequired === true) {
+      return { valid: false, error: "Codex connection requires ChatGPT sign-in", refreshed: false, newTokens: null };
+    }
+    const probeCodexModels = async (token) => {
+      try {
+        const models = await fetchChatGPTModels(token, {
+          fetchImpl: (url, options) => fetchWithConnectionProxy(url, options, effectiveProxy),
+        });
+        if (models?.length) return { valid: true, error: null };
+        return { valid: false, error: "ChatGPT returned no models" };
+      } catch (err) {
+        const status = err?.status;
+        const message = status === 401 ? "Token invalid or revoked" : status === 403 ? "Access denied" : err?.message || "API returned error";
+        return { valid: false, error: message, status };
+      }
+    };
+    const initial = await probeCodexModels(connection.accessToken);
+    if (initial.valid) return { valid: true, error: null, refreshed: false, newTokens: null };
+    if ((initial.status === 401 || initial.status === 403) && connection.refreshToken) {
+      const result = await refreshCodexAndPersist(connection);
+      if (result.success && result.credentials?.accessToken) {
+        const retry = await probeCodexModels(result.credentials.accessToken);
+        if (retry.valid) return { valid: true, error: null, refreshed: true, newTokens: result.credentials };
+        return { valid: false, error: retry.error, refreshed: true, newTokens: result.credentials };
+      }
+      if (result.permanent) {
+        return { valid: false, error: "Codex connection requires re-authentication", refreshed: false, newTokens: null };
+      }
+      return { valid: false, error: initial.error, refreshed: false, newTokens: null };
+    }
+    return { valid: false, error: initial.error, refreshed: false, newTokens: null };
   }
 
   let accessToken = config.useApiKey ? (connection.apiKey || connection.accessToken) : connection.accessToken;
@@ -1067,11 +1099,11 @@ export async function testSingleConnection(id) {
       : new Date().toISOString(),
   };
 
-  if (result.refreshed && result.newTokens) {
+  if (connection.provider !== "codex" && result.refreshed && result.newTokens) {
     if (result.newTokens.accessToken) updateData.accessToken = result.newTokens.accessToken;
     if (result.newTokens.refreshToken) updateData.refreshToken = result.newTokens.refreshToken;
     if (result.newTokens.apiKey) updateData.apiKey = result.newTokens.apiKey;
-    if (result.newTokens.idToken) updateData.idToken = result.newTokens.idToken;
+    if (result.newTokens.idToken && connection.provider !== "codex") updateData.idToken = result.newTokens.idToken;
     if (result.newTokens.lastRefreshAt) updateData.lastRefreshAt = result.newTokens.lastRefreshAt;
     if (result.newTokens.expiresIn) updateData.expiresIn = result.newTokens.expiresIn;
     if (result.newTokens.expiresIn) {

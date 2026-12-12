@@ -223,11 +223,15 @@ async function getProviderModels(id) {
  * @returns {Promise<Object>} { success, data: { authUrl, codeVerifier, state, redirectUri } }
  */
 async function getOAuthAuthUrl(provider) {
-  // Codex requires fixed port 1455 and path /auth/callback
-  const redirectUri = provider === "codex" 
-    ? "http://localhost:1455/auth/callback"
-    : "http://localhost:20128/callback";
+  if (provider === "codex") {
+    return makeRequest("GET", "/api/oauth/codex/authorize");
+  }
+  const redirectUri = "http://localhost:20128/callback";
   return makeRequest("GET", `/api/oauth/${provider}/authorize?redirect_uri=${encodeURIComponent(redirectUri)}`);
+}
+
+async function getOAuthPollStatus(provider, state) {
+  return makeRequest("GET", `/api/oauth/${provider}/poll-status?state=${encodeURIComponent(state || "")}`);
 }
 
 /**
@@ -523,6 +527,7 @@ module.exports = {
   
   // OAuth
   getOAuthAuthUrl,
+  getOAuthPollStatus,
   exchangeOAuthCode,
   getOAuthDeviceCode,
   pollOAuthToken,

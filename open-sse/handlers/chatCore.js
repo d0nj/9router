@@ -5,7 +5,8 @@ import { applyThinking, extractThinking, stripThinkingSuffix, withProviderThinki
 import { FORMATS } from "../translator/formats.js";
 import { normalizeClaudePassthrough, anchorClaudeCache } from "../translator/formats/claude.js";
 import { createStreamController } from "../utils/streamHandler.js";
-import { refreshWithRetry } from "../services/tokenRefresh.js";
+import { refreshWithRetry, isUnrecoverableRefreshError } from "../services/tokenRefresh.js";
+import { containsNonRetryableSharingCode } from "../shared/chatgptSharing.js";
 import { createRequestLogger } from "../utils/requestLogger.js";
 import { getModelTargetFormat, getModelSupportedFormats, getModelStrip, getModelUpstreamId, getModelType, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
 import { PROVIDERS } from "../config/providers.js";
@@ -63,7 +64,7 @@ export function stripContinuityFields(body) {
   return body;
 }
 
-export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides }) {
+export async function handleChatCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onBeforeCredentialsRefresh, onRequestSuccess, onDisconnect, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
   // Stable per-session color so all lines of one CLI conversation share a tag
@@ -442,12 +443,31 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   // Handle 401/403 - try token refresh (skip for noAuth providers)
-  if (!executor.noAuth && (providerResponse.status === HTTP_STATUS.UNAUTHORIZED || providerResponse.status === HTTP_STATUS.FORBIDDEN)) {
+  let sharingRetryBlocked = false;
+  if (provider === "codex" && providerResponse && !providerResponse.ok && providerResponse.body) {
+    try {
+      const errorText = await providerResponse.clone().text();
+      sharingRetryBlocked = containsNonRetryableSharingCode(errorText);
+    } catch {}
+  }
+  if (!sharingRetryBlocked && !executor.noAuth && (providerResponse.status === HTTP_STATUS.UNAUTHORIZED || providerResponse.status === HTTP_STATUS.FORBIDDEN)) {
     try {
       // Mutate credentials after each successful refresh: rotating refresh_token
       // providers (xAI/grok-cli) issue a new RT on every refresh; without this,
       // refreshWithRetry's 2nd/3rd attempt reuses the already-consumed RT →
       // invalid_grant → auth_failed retryable=false.
+      if (onBeforeCredentialsRefresh) {
+        try {
+          const adopted = await onBeforeCredentialsRefresh(credentials);
+          if (adopted && typeof adopted === "object") {
+            const previousPsd = credentials.providerSpecificData;
+            Object.assign(credentials, adopted);
+            if (adopted.providerSpecificData && previousPsd) {
+              credentials.providerSpecificData = { ...previousPsd, ...adopted.providerSpecificData };
+            }
+          }
+        } catch (e) { log?.warn?.("TOKEN", `onBeforeCredentialsRefresh failed: ${e.message}`); }
+      }
       const newCredentials = await refreshWithRetry(async () => {
         const result = await executor.refreshCredentials(credentials, log);
         if (result?.refreshToken && result.refreshToken !== credentials.refreshToken) {
@@ -459,10 +479,26 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
       if (newCredentials?.accessToken || newCredentials?.copilotToken) {
         if (log?.line) log.line(reqTag, "🔑", `TOKEN REFRESHED · ${provider}/${model}`);
         Object.assign(credentials, newCredentials);
+        let persisted = true;
         if (onCredentialsRefreshed) {
-          try { await onCredentialsRefreshed(newCredentials); } catch (e) { log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`); }
+          try {
+            const callbackResult = await onCredentialsRefreshed(newCredentials);
+            persisted = callbackResult !== false && callbackResult?.success !== false && callbackResult?.persisted !== false;
+            if (persisted && callbackResult?.credentials) {
+              const previousPsd = credentials.providerSpecificData;
+              Object.assign(credentials, callbackResult.credentials);
+              if (previousPsd) {
+                credentials.providerSpecificData = { ...previousPsd, ...(callbackResult.credentials.providerSpecificData || {}) };
+              }
+            }
+          } catch (e) {
+            persisted = false;
+            log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`);
+          }
         }
-        try {
+        if (!persisted) {
+          log?.warn?.("TOKEN", `${provider.toUpperCase()} | refreshed credentials not persisted — skipping retry`);
+        } else try {
           const retryResult = await executor.execute({
             model,
             body: translatedBody,
@@ -482,6 +518,13 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
             providerResponseFormat = retryResult.responseFormat || targetFormat;
           }
         } catch { log?.warn?.("TOKEN", `${provider.toUpperCase()} | retry after refresh failed`); }
+      } else if (provider === "codex" && isUnrecoverableRefreshError(newCredentials)) {
+        if (credentials.providerSpecificData) credentials.providerSpecificData = { ...credentials.providerSpecificData, reauthRequired: true };
+        else credentials.providerSpecificData = { reauthRequired: true };
+        if (onCredentialsRefreshed) {
+          try { await onCredentialsRefreshed({ providerSpecificData: { reauthRequired: true } }); } catch (e) { log?.warn?.("TOKEN", `onCredentialsRefreshed failed: ${e.message}`); }
+        }
+        log?.warn?.("TOKEN", `${provider.toUpperCase()} | refresh failed`);
       } else {
         log?.warn?.("TOKEN", `${provider.toUpperCase()} | refresh failed`);
       }

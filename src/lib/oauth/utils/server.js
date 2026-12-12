@@ -1,6 +1,7 @@
 import http from "http";
 import { URL } from "url";
-import { CODEX_CONFIG, TRAE_CONFIG, WINDSURF_CONFIG, ZED_HOSTED_CONFIG } from "../constants/oauth.js";
+import { TRAE_CONFIG, WINDSURF_CONFIG, ZED_HOSTED_CONFIG } from "../constants/oauth.js";
+import { claimChatGPTAttempt, completeChatGPTAttempt, failChatGPTAttempt, getChatGPTAttempt, clearChatGPTAttempt } from "./chatgptAttempts.js";
 
 // Loopback origin guard for local callback proxies.
 // Legit OAuth redirects are top-level navigations (no `Origin` header); a cross-site
@@ -125,45 +126,6 @@ export function waitForCallback(timeoutMs = 300000) {
   });
 }
 
-// Singleton proxy server for Codex OAuth callback on fixed port
-let codexProxyServer = null;
-let codexProxyTimeout = null;
-
-const CODEX_PROXY_TIMEOUT_MS = 300000; // 5 minutes
-const CODEX_PORT = CODEX_CONFIG.fixedPort;
-
-// Pending exchange sessions keyed by state — used by server-side exchange mode
-const pendingExchanges = new Map();
-
-/**
- * Register a pending exchange session for server-side mode.
- * Modal client calls this before opening popup.
- */
-export function registerCodexSession({ state, codeVerifier, redirectUri }) {
-  if (!state || !codeVerifier || !redirectUri) return false;
-  pendingExchanges.set(state, {
-    codeVerifier,
-    redirectUri,
-    status: "pending",
-    createdAt: Date.now(),
-  });
-  return true;
-}
-
-/**
- * Read session status (modal polls this).
- */
-export function getCodexSessionStatus(state) {
-  return pendingExchanges.get(state) || null;
-}
-
-/**
- * Clear a session (called after modal consumes status).
- */
-export function clearCodexSession(state) {
-  pendingExchanges.delete(state);
-}
-
 function escapeHtml(str) {
   return String(str)
     .replace(/&/g, "&amp;")
@@ -179,126 +141,102 @@ function renderCodexResultPage(success, message) {
   const title = success ? "Authentication Successful" : "Authentication Failed";
   const safeMessage = escapeHtml(message);
   return `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>${title}</title>
-<style>body{font-family:system-ui;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#f5f5f5}.c{text-align:center;padding:2rem;background:#fff;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.1)}.i{color:${color};font-size:3rem}h1{margin:1rem 0}p{color:#666}</style>
-</head><body><div class="c"><div class="i">${icon}</div><h1>${title}</h1><p>${safeMessage}</p><p>Closing in <span id="cd">3</span>s...</p>
-<script>let n=3;const c=document.getElementById("cd");const t=setInterval(()=>{n--;c.textContent=n;if(n<=0){clearInterval(t);window.close();}},1000);</script>
-</div></body></html>`;
+<html><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:system-ui;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#f5f5f5}.c{text-align:center;padding:2rem;background:#fff;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.1)}.i{color:${color};font-size:3rem}h1{margin:1rem 0}p{color:#666}</style></head><body><div class="c"><div class="i">${icon}</div><h1>${title}</h1><p>${safeMessage}</p><p>Closing in <span id="cd">3</span>s...</p><script>let n=3;const c=document.getElementById("cd");const t=setInterval(()=>{n--;c.textContent=n;if(n<=0){clearInterval(t);window.close();}},1000);</script></div></body></html>`;
 }
 
-/**
- * Start Codex proxy on fixed port 1455.
- * Mode A (server-side): if any session was registered, proxy auto-exchanges + saves DB.
- * Mode B (channel fallback): if no session, proxy 302 redirects to app port for legacy channel-based flow.
- */
-export function startCodexProxy(appPort) {
-  return new Promise((resolve) => {
-    if (codexProxyServer) {
-      resolve({ success: true });
-      return;
-    }
-
+export function startChatGPTLoopback(expectedState, options = {}) {
+  return new Promise((resolve, reject) => {
+    let closed = false;
     const server = http.createServer(async (req, res) => {
-      const url = new URL(req.url, "http://localhost");
-
-      if (url.pathname !== "/callback" && url.pathname !== "/auth/callback") {
+      if (!isLoopbackOrigin(req.headers.origin)) {
+        res.writeHead(403, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, "Cross-origin callback rejected"));
+        return;
+      }
+      const url = new URL(req.url, "http://127.0.0.1");
+      if (url.pathname !== "/auth/callback") {
         res.writeHead(404);
         res.end("Not found");
         return;
       }
-
-      const code = url.searchParams.get("code");
       const state = url.searchParams.get("state");
-      const errorParam = url.searchParams.get("error");
-      const session = state ? pendingExchanges.get(state) : null;
-
-      // Mode A: server-side exchange (session registered)
-      if (session) {
-        try {
-          if (errorParam) {
-            throw new Error(url.searchParams.get("error_description") || errorParam);
-          }
-          if (!code) throw new Error("No authorization code received");
-
-          // Lazy import to avoid circular deps
-          const { exchangeTokens } = await import("../providers.js");
-          const { createProviderConnection } = await import("@/models");
-
-          const tokenData = await exchangeTokens(
-            "codex",
-            code,
-            session.redirectUri,
-            session.codeVerifier,
-            state
-          );
-          const connection = await createProviderConnection({
-            provider: "codex",
-            authType: "oauth",
-            ...tokenData,
-            expiresAt: tokenData.expiresIn
-              ? new Date(Date.now() + tokenData.expiresIn * 1000).toISOString()
-              : null,
-            testStatus: "active",
-          });
-
-          session.status = "done";
-          session.connectionId = connection.id;
-          session.email = connection.email;
-
-          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(renderCodexResultPage(true, "You can close this window."));
-        } catch (err) {
-          session.status = "error";
-          session.error = err.message;
-          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(renderCodexResultPage(false, err.message));
-        } finally {
-          stopCodexProxy();
-        }
+      if (!state || state !== expectedState) {
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, "Invalid OAuth state"));
         return;
       }
-
-      // Mode B: legacy channel fallback — 302 redirect to app /callback
-      const redirectUrl = `http://localhost:${appPort}/callback${url.search}`;
-      res.writeHead(302, { Location: redirectUrl });
-      res.end();
-      stopCodexProxy();
-    });
-
-    server.listen(CODEX_PORT, "127.0.0.1", () => {
-      codexProxyServer = server;
-      codexProxyTimeout = setTimeout(() => stopCodexProxy(), CODEX_PROXY_TIMEOUT_MS);
-      resolve({ success: true });
-    });
-
-    server.on("error", (err) => {
-      if (err.code === "EADDRINUSE") {
-        resolve({ success: false, reason: "port_busy" });
-      } else {
-        resolve({ success: false, reason: err.message });
+      const errorParam = url.searchParams.get("error");
+      if (errorParam) {
+        const message = url.searchParams.get("error_description") || errorParam;
+        failChatGPTAttempt(expectedState, message);
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, message));
+        return;
       }
+      const code = url.searchParams.get("code");
+      if (!code) {
+        failChatGPTAttempt(expectedState, "Missing authorization code");
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, "Missing authorization code"));
+        return;
+      }
+      const attempt = claimChatGPTAttempt(state);
+      if (!attempt) {
+        res.writeHead(409, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, "OAuth callback already received"));
+        return;
+      }
+      try {
+        const { completeChatGPTSignIn } = await import("../providers/codex.js");
+        const { connection } = await completeChatGPTSignIn({ code, callbackClientId: url.searchParams.get("client_id") || undefined, attempt, jwks: options.jwks });
+        completeChatGPTAttempt(state, connection.id);
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(true, "You can close this window."));
+      } catch (err) {
+        failChatGPTAttempt(state, err.message);
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(renderCodexResultPage(false, err.message));
+      }
+    });
+    const handle = {
+      server,
+      port: null,
+      redirectUri: null,
+      close: () => {
+        if (closed) return;
+        closed = true;
+        try { if (server.listening) server.close(); } catch {}
+      },
+    };
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      handle.port = server.address().port;
+      handle.redirectUri = "http://127.0.0.1:" + handle.port + "/auth/callback";
+      resolve(handle);
     });
   });
 }
 
-/**
- * Stop the Codex proxy server and cleanup
- */
-export function stopCodexProxy() {
-  if (codexProxyTimeout) {
-    clearTimeout(codexProxyTimeout);
-    codexProxyTimeout = null;
-  }
-  if (codexProxyServer) {
-    codexProxyServer.close();
-    codexProxyServer = null;
-  }
+export function startCodexProxy() {
+  return Promise.resolve({ success: false, reason: "deprecated" });
 }
 
-// ───────────────────────────────────────────────────────────────────────────
-// xAI fixed-port proxy on 127.0.0.1:56121
-// Same shape as the Codex proxy. Kept as a parallel implementation rather than
-// generalizing the Codex one to keep the codex hot-path byte-equivalent.
+export function stopCodexProxy() {}
+
+export function registerCodexSession() {
+  return false;
+}
+
+export function getCodexSessionStatus(state) {
+  const attempt = getChatGPTAttempt(state);
+  if (!attempt) return null;
+  return { status: attempt.phase, connectionId: attempt.result?.connectionId, error: attempt.result?.error };
+}
+
+export function clearCodexSession(state) {
+  clearChatGPTAttempt(state);
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 
 let xaiProxyServer = null;

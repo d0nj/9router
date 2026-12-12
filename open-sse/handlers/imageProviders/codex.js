@@ -4,6 +4,7 @@ import { nowSec } from "./_base.js";
 import { PROVIDERS } from "../../config/providers.js";
 import { PROVIDER_MEDIA } from "../../providers/index.js";
 import { CODEX_CLI_VERSION } from "../../config/appConstants.js";
+import { isChatGPTSharingConnection } from "../../shared/chatgptSharing.js";
 
 const CODEX_RESPONSES_URL = PROVIDERS["codex"].baseUrl;
 // Codex OAuth image generation uses the native Images endpoint. The Responses
@@ -345,7 +346,7 @@ export default {
   // ChatGPT Free accounts have the image_generation tool stripped server-side
   // (upstream returns 400 "Tool choice 'image_generation' must be specified with 'tools' parameter").
   // Unknown plan is allowed so accounts without plan claims keep working.
-  canUseCredentials: (creds) => resolveChatgptPlanType(creds) !== "free",
+  canUseCredentials: (creds) => !isChatGPTSharingConnection(creds) && resolveChatgptPlanType(creds) !== "free",
   buildUrl: (model, creds, body) => {
     if (shouldUseNativeGeneration(model, body)) return CODEX_IMAGES_GENERATIONS_URL;
     if (shouldUseNativeEdit(model, body)) return CODEX_IMAGES_EDITS_URL;

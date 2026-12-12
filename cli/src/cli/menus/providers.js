@@ -491,12 +491,153 @@ async function handleAddApiKeyConnection(providerId) {
   await pause();
 }
 
+async function handleAddCodexConnection(provider) {
+  clearScreen();
+  showStatus("Requesting authorization URL...", "info");
+  const authResult = await api.getOAuthAuthUrl("codex");
+
+  if (!authResult.success) {
+    showStatus(`Failed: ${authResult.error}`, "error");
+    await pause();
+    return;
+  }
+
+  const authData = authResult.data || authResult;
+  const authUrl = authData.authUrl;
+  const state = authData.state;
+
+  if (!authUrl || !state) {
+    showStatus("Failed: No auth URL received", "error");
+    await pause();
+    return;
+  }
+
+  clearScreen();
+  showHeader("🔐 OAuth Login", `Providers > ${provider.name} > Add Connection`);
+
+  console.log(`  ${COLORS.bold}${COLORS.cyan}1.${COLORS.reset} Open this URL in your browser:`);
+  console.log(`     ${COLORS.dim}${authUrl}${COLORS.reset}`);
+  if (copyToClipboard(authUrl)) {
+    console.log(`     \x1b[32m✓ Link copied to clipboard!\x1b[0m`);
+  }
+  console.log();
+  console.log(`  ${COLORS.bold}${COLORS.cyan}2.${COLORS.reset} Complete authorization in browser`);
+  console.log(`     ${COLORS.dim}Waiting for the local callback to finish sign-in...${COLORS.reset}`);
+  console.log();
+
+  const pollAttempt = async (maxAttempts) => {
+    for (let i = 0; i < maxAttempts; i++) {
+      const pollResult = await api.getOAuthPollStatus("codex", state);
+      if (pollResult.success) {
+        const status = pollResult.data?.status;
+        if (status === "done") return { outcome: "done", data: pollResult.data };
+        if (status === "error") return { outcome: "error", error: pollResult.data?.error || "Authentication failed" };
+        if (status === "unknown") return { outcome: "error", error: "Sign-in attempt expired; restart the sign-in" };
+      } else if (pollResult.statusCode === 200 && pollResult.error) {
+        return { outcome: "error", error: pollResult.error };
+      }
+      if (i < maxAttempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+    return { outcome: "timeout" };
+  };
+
+  const firstPoll = await pollAttempt(150);
+  if (firstPoll.outcome === "done") {
+    showStatus("Connection created successfully!", "success");
+    await pause();
+    return;
+  }
+  if (firstPoll.outcome === "error") {
+    showStatus(`Failed: ${firstPoll.error}`, "error");
+    await pause();
+    return;
+  }
+
+  console.log(`  ${COLORS.bold}${COLORS.cyan}3.${COLORS.reset} Waiting timed out. Paste the callback URL from your browser if you have one:`);
+  console.log(`     ${COLORS.dim}(looks like: http://127.0.0.1:.../auth/callback?code=...)${COLORS.reset}`);
+  console.log();
+
+  const callbackUrl = await prompt("  Paste callback URL: ");
+  if (!callbackUrl) {
+    showStatus("Cancelled", "warning");
+    await pause();
+    return;
+  }
+
+  let code;
+  let urlState;
+  let callbackClientId;
+  try {
+    const url = new URL(callbackUrl.trim());
+    code = url.searchParams.get("code");
+    urlState = url.searchParams.get("state");
+    callbackClientId = url.searchParams.get("client_id") || undefined;
+    const error = url.searchParams.get("error");
+
+    if (error) {
+      showStatus(`Authorization failed: ${url.searchParams.get("error_description") || error}`, "error");
+      await pause();
+      return;
+    }
+
+    if (!code) {
+      showStatus("No authorization code found in URL", "error");
+      await pause();
+      return;
+    }
+  } catch (err) {
+    showStatus("Invalid URL format", "error");
+    await pause();
+    return;
+  }
+
+  if (urlState && urlState !== state) {
+    showStatus("This URL belongs to a different sign-in", "error");
+    await pause();
+    return;
+  }
+
+  const secondPoll = await pollAttempt(15);
+  if (secondPoll.outcome === "done") {
+    showStatus("Connection created successfully!", "success");
+    await pause();
+    return;
+  }
+  if (secondPoll.outcome === "error") {
+    showStatus(`Failed: ${secondPoll.error}`, "error");
+    await pause();
+    return;
+  }
+
+  console.log();
+  showStatus("Exchanging code for tokens...", "info");
+  const exchangeResult = await api.exchangeOAuthCode("codex", {
+    code,
+    ...(callbackClientId ? { client_id: callbackClientId } : {}),
+    state: urlState || state,
+  });
+
+  if (exchangeResult.success) {
+    showStatus("Connection created successfully!", "success");
+  } else {
+    showStatus(`Failed: ${exchangeResult.error}`, "error");
+  }
+
+  await pause();
+}
+
 /**
  * Handle adding OAuth Authorization Code connection
  * User opens URL manually and pastes callback URL
  * @param {string} providerId - Provider ID
  */
 async function handleAddOAuthConnection(providerId) {
+  if (providerId === "codex") {
+    await handleAddCodexConnection(ALL_PROVIDERS[providerId]);
+    return;
+  }
   clearScreen();
   const provider = ALL_PROVIDERS[providerId];
   
