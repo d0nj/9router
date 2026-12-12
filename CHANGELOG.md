@@ -1,3 +1,9 @@
+# [0.8.0](https://github.com/d0nj/9router/compare/v0.7.0...v0.8.0) (2026-12-12)
+
+### Features
+
+* **chatgpt:** add ChatGPT token-sharing provider alongside legacy Codex ([a37d707](https://github.com/d0nj/9router/commit/a37d7078143e38150d2238d7397681afe17a8712))
+
 # [0.7.0](https://github.com/d0nj/9router/compare/v0.6.0...v0.7.0) (2026-12-12)
 
 ### Features
