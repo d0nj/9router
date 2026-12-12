@@ -239,6 +239,8 @@ describe("ChatGPTExecutor sharing-code handling", () => {
     const response = new Response(frame, { status: 200, headers: { "Content-Type": "text/event-stream" } });
     const peek = await executor._peekSseTransientError(response, false);
     expect(peek.matched).toBeNull();
+    expect(peek.sharingLimit).toBe(false);
+    expect(peek.sharingLimitCode).toBeNull();
     const text = await new Response(peek.replacementBody).text();
     expect(text).toContain("subscription_sharing_user_not_eligible");
   });
@@ -250,5 +252,122 @@ describe("ChatGPTExecutor sharing-code handling", () => {
     const response = new Response(frame, { status: 200, headers: { "Content-Type": "text/event-stream" } });
     const peek = await executor._peekSseTransientError(response, false);
     expect(peek.matched).toBe("server_is_overloaded");
+    expect(peek.sharingLimit).toBe(false);
+  });
+
+  const createdFrame = 'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_1"}}\n\n';
+  const sharingLimitFrame = (code) => `event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "rate_limit_error", code, message: "Subscription sharing usage limit exceeded" } })}\n\n`;
+  const sharingCreds = (overrides = {}) => ({
+    accessToken: "sharing-token",
+    connectionId: "conn-1",
+    providerSessionId: "session-abc",
+    providerSpecificData: { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" },
+    ...overrides,
+  });
+  const sseOk = (body) => new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+
+  it("classifies a bootstrap sharing usage-limit frame as sharingLimit, not terminal", async () => {
+    const { ChatGPTExecutor } = await import("../../open-sse/executors/chatgpt.js");
+    const executor = new ChatGPTExecutor();
+    const response = sseOk(createdFrame + sharingLimitFrame("subscription_sharing_usage_limit_exceeded"));
+    const peek = await executor._peekSseTransientError(response, false);
+    expect(peek.sharingLimit).toBe(true);
+    expect(peek.sharingLimitCode).toBe("subscription_sharing_usage_limit_exceeded");
+    expect(peek.matched).toBeNull();
+    expect(peek.message).toContain("Subscription sharing usage limit exceeded");
+    expect(peek.replacementBody).toBeNull();
+  });
+
+  it("classifies the workplace sharing-limit bootstrap frame as sharingLimit", async () => {
+    const { ChatGPTExecutor } = await import("../../open-sse/executors/chatgpt.js");
+    const executor = new ChatGPTExecutor();
+    const response = sseOk(createdFrame + sharingLimitFrame("subscription_sharing_workplace_individual_usage_limit_exceeded"));
+    const peek = await executor._peekSseTransientError(response, false);
+    expect(peek.sharingLimit).toBe(true);
+    expect(peek.sharingLimitCode).toBe("subscription_sharing_workplace_individual_usage_limit_exceeded");
+    expect(peek.matched).toBeNull();
+    expect(peek.replacementBody).toBeNull();
+  });
+
+  it("passes a completed non-SSE JSON body mentioning a sharing-limit code through unchanged", async () => {
+    const { ChatGPTExecutor } = await import("../../open-sse/executors/chatgpt.js");
+    const { BaseExecutor } = await import("../../open-sse/executors/base.js");
+    const body = JSON.stringify({ id: "resp_1", status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "The error code was subscription_sharing_usage_limit_exceeded" }] }] });
+    const executor = new ChatGPTExecutor();
+    const peekResponse = new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+    const peek = await executor._peekSseTransientError(peekResponse, false);
+    expect(peek.sharingLimit).toBe(false);
+    expect(peek.sharingLimitCode).toBeNull();
+    expect(peek.matched).toBeNull();
+    expect(await new Response(peek.replacementBody).text()).toBe(body);
+    const base = vi.spyOn(BaseExecutor.prototype, "execute").mockResolvedValueOnce({ response: new Response(body, { status: 200, headers: { "Content-Type": "application/json" } }) });
+    try {
+      const { response } = await executor.execute({
+        model: "gpt-6.2-sol",
+        body: { input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }] },
+        stream: false,
+        clientRequestedStreaming: false,
+        credentials: sharingCreds(),
+        log: { warn: vi.fn(), debug: vi.fn() },
+      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(body);
+      expect(base).toHaveBeenCalledTimes(1);
+    } finally {
+      base.mockRestore();
+    }
+  });
+
+  it("returns 429 JSON with the sharing code and makes exactly one upstream call, including single-account", async () => {
+    const { ChatGPTExecutor } = await import("../../open-sse/executors/chatgpt.js");
+    const { BaseExecutor } = await import("../../open-sse/executors/base.js");
+    for (const [code, creds] of [
+      ["subscription_sharing_usage_limit_exceeded", sharingCreds({ availableAccountCount: 2 })],
+      ["subscription_sharing_usage_limit_exceeded", sharingCreds({ availableAccountCount: 1 })],
+      ["subscription_sharing_workplace_individual_usage_limit_exceeded", sharingCreds({ availableAccountCount: 2 })],
+      ["subscription_sharing_workplace_individual_usage_limit_exceeded", sharingCreds({ availableAccountCount: 1 })],
+    ]) {
+      const executor = new ChatGPTExecutor();
+      executor.config = { ...executor.config, retry: { 503: { attempts: 3, delayMs: 0 } } };
+      const base = vi.spyOn(BaseExecutor.prototype, "execute").mockResolvedValueOnce({ response: sseOk(createdFrame + sharingLimitFrame(code)) });
+      try {
+        const { response } = await executor.execute({
+          model: "gpt-6.2-sol",
+          body: { input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }] },
+          stream: true,
+          credentials: creds,
+          log: { warn: vi.fn(), debug: vi.fn() },
+        });
+        expect(response.status).toBe(429);
+        const body = await response.json();
+        expect(body.error.code).toBe(code);
+        expect(body.error.type).toBe("rate_limit_error");
+        expect(body.error.message).toContain("Subscription sharing usage limit exceeded");
+        expect(base).toHaveBeenCalledTimes(1);
+      } finally {
+        base.mockRestore();
+      }
+    }
+  });
+
+  it("still returns 503 for a plain overload bootstrap frame at execute level", async () => {
+    const { ChatGPTExecutor } = await import("../../open-sse/executors/chatgpt.js");
+    const { BaseExecutor } = await import("../../open-sse/executors/base.js");
+    const executor = new ChatGPTExecutor();
+    const frame = 'event: error\ndata: {"type":"error","error":{"code":"server_is_overloaded","message":"server_is_overloaded"}}\n\n';
+    const base = vi.spyOn(BaseExecutor.prototype, "execute").mockResolvedValueOnce({ response: sseOk(createdFrame + frame) });
+    try {
+      const { response } = await executor.execute({
+        model: "gpt-6.2-sol",
+        body: { input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }] },
+        stream: true,
+        credentials: sharingCreds({ availableAccountCount: 2 }),
+        log: { warn: vi.fn(), debug: vi.fn() },
+      });
+      expect(response.status).toBe(503);
+      expect(base).toHaveBeenCalledTimes(1);
+    } finally {
+      base.mockRestore();
+    }
   });
 });

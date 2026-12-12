@@ -14,7 +14,7 @@ import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
 import { readResponsesJsonChunk, ResponsesJsonIdleTimeoutError } from "../utils/responsesJsonIdleTimeout.js";
 import { errorResponse } from "../utils/error.js";
-import { containsNonRetryableSharingCode, isChatGPTSharingConnection } from "../shared/chatgptSharing.js";
+import { CHATGPT_SHARING_LIMIT_CODES, containsNonRetryableSharingCode, isChatGPTSharingConnection } from "../shared/chatgptSharing.js";
 
 // SSE error patterns inside 200-OK bodies. Some retry same account first; capacity rotates accounts.
 const CHATGPT_SSE_RETRY_PATTERNS = ["server_is_overloaded", "service_unavailable_error"];
@@ -244,6 +244,8 @@ function classifyChatGPTBootstrapFrame(frame) {
   const eventType = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() || payload?.type || "";
   const errorBody = extractChatGPTBootstrapErrorBody(payload, eventType);
   if (errorBody || eventType === "error" || eventType === "response.failed") {
+    const sharingLimitCode = CHATGPT_SHARING_LIMIT_CODES.find((code) => frame.includes(code));
+    if (sharingLimitCode) return { kind: "sharingLimit", code: sharingLimitCode, message: extractSseErrorMessage(frame, sharingLimitCode) };
     if (containsNonRetryableSharingCode(frame)) return { kind: "terminal" };
     const matched = chatgptOverloadPattern(errorBody);
     if (matched) return { kind: "overload", matched, message: extractSseErrorMessage(frame, matched) };
@@ -253,12 +255,12 @@ function classifyChatGPTBootstrapFrame(frame) {
   return { kind: "output" };
 }
 
-function chatgptSseErrorResponse(status, message) {
+function chatgptSseErrorResponse(status, message, { code, type } = {}) {
   return new Response(JSON.stringify({
     error: {
-      message,
-      type: status >= 500 ? "server_error" : "invalid_request_error",
-      code: status === HTTP_STATUS.SERVICE_UNAVAILABLE ? "service_unavailable" : "upstream_error",
+      message: message || code,
+      type: type || (status >= 500 ? "server_error" : "invalid_request_error"),
+      code: code || (status === HTTP_STATUS.SERVICE_UNAVAILABLE ? "service_unavailable" : "upstream_error"),
     }
   }), {
     status,
@@ -380,6 +382,11 @@ export class ChatGPTExecutor extends BaseExecutor {
         result.response = errorResponse(HTTP_STATUS.GATEWAY_TIMEOUT, peek.timeoutError.message);
         return result;
       }
+      if (peek.sharingLimit) {
+        args.log?.warn?.("RETRY", `CHATGPT | SSE sharing limit "${peek.sharingLimitCode}" → account failover`);
+        result.response = chatgptSseErrorResponse(HTTP_STATUS.RATE_LIMITED, peek.message, { code: peek.sharingLimitCode, type: "rate_limit_error" });
+        return result;
+      }
       if (!peek.matched) {
         // Replace body with re-assembled stream (prefix bytes already read + rest)
         if (peek.replacementBody) {
@@ -417,7 +424,7 @@ export class ChatGPTExecutor extends BaseExecutor {
   // Returns the peek result, or { timeoutError } if a buffered JSON request stalls.
   // Caller must use replacementBody when no error matched (original body has been read).
   async _peekSseTransientError(response, buffersJson = false) {
-    if (!response || !response.ok || !response.body) return { matched: null, message: null, accountFallback: false, startupOverload: false, replacementBody: null };
+    if (!response || !response.ok || !response.body) return { matched: null, message: null, accountFallback: false, startupOverload: false, sharingLimit: false, sharingLimitCode: null, replacementBody: null };
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const chunks = [];
@@ -431,6 +438,8 @@ export class ChatGPTExecutor extends BaseExecutor {
     let message = null;
     let accountFallback = false;
     let startupOverload = false;
+    let sharingLimit = false;
+    let sharingLimitCode = null;
     try {
       while (text.length < CHATGPT_SSE_PEEK_BYTES) {
         const { done, value } = await (isSse && buffersJson ? readResponsesJsonChunk(reader) : reader.read());
@@ -443,6 +452,10 @@ export class ChatGPTExecutor extends BaseExecutor {
               message = classified.message;
               startupOverload = true;
               accountFallback = CHATGPT_SSE_ACCOUNT_FALLBACK_PATTERNS.includes(matched);
+            } else if (classified?.kind === "sharingLimit") {
+              sharingLimit = true;
+              sharingLimitCode = classified.code;
+              message = classified.message;
             }
           }
           break;
@@ -460,6 +473,13 @@ export class ChatGPTExecutor extends BaseExecutor {
               message = classified.message;
               startupOverload = true;
               accountFallback = CHATGPT_SSE_ACCOUNT_FALLBACK_PATTERNS.includes(matched);
+              release = true;
+              break;
+            }
+            if (classified.kind === "sharingLimit") {
+              sharingLimit = true;
+              sharingLimitCode = classified.code;
+              message = classified.message;
               release = true;
               break;
             }
@@ -492,10 +512,10 @@ export class ChatGPTExecutor extends BaseExecutor {
       dbg("CHATGPT", `peek read error: ${e.message}`);
     }
 
-    if (matched) {
+    if (matched || sharingLimit) {
       try { await reader.cancel(); } catch { /* noop */ }
       try { reader.releaseLock(); } catch { /* noop */ }
-      return { matched, message: message || extractSseErrorMessage(text, matched), accountFallback, startupOverload, replacementBody: null };
+      return { matched, message: message || extractSseErrorMessage(text, matched || sharingLimitCode), accountFallback, startupOverload, sharingLimit, sharingLimitCode, replacementBody: null };
     }
 
     reader.releaseLock();
@@ -519,7 +539,7 @@ export class ChatGPTExecutor extends BaseExecutor {
         return upstreamReader?.cancel(reason);
       },
     });
-    return { matched: null, message: null, accountFallback: false, startupOverload: false, replacementBody };
+    return { matched: null, message: null, accountFallback: false, startupOverload: false, sharingLimit: false, sharingLimitCode: null, replacementBody };
   }
 
   // Parse Codex usage_limit_reached to extract precise resetsAtMs; fallback to default otherwise

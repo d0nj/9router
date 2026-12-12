@@ -19,6 +19,10 @@ const authMocks = vi.hoisted(() => ({
 const chatExecutor = vi.hoisted(() => ({ execute: vi.fn(), refreshCredentials: vi.fn(), noAuth: false }));
 const translatorExecutor = vi.hoisted(() => ({ execute: vi.fn(), refreshCredentials: vi.fn(), noAuth: false }));
 const sttCoreMock = vi.hoisted(() => ({ fn: vi.fn() }));
+const streamingHandlerMock = vi.hoisted(() => ({
+  handleStreamingResponse: vi.fn(async () => ({ success: true })),
+  buildOnStreamComplete: vi.fn(() => ({ onStreamComplete: vi.fn(), streamDetailId: undefined })),
+}));
 
 vi.mock("@/lib/localDb", () => db);
 vi.mock("../../src/lib/localDb.js", () => db);
@@ -59,7 +63,9 @@ vi.mock("@/sse/services/auth.js", () => ({
 vi.mock("@/sse/services/model.js", () => ({
   getModelInfo: vi.fn(async (modelStr) => (String(modelStr).includes("transcribe")
     ? { provider: "codex", model: "transcribe" }
-    : { provider: "codex", model: "gpt-test" })),
+    : String(modelStr).includes("chatgpt")
+      ? { provider: "chatgpt", model: "gpt-6.2-sol" }
+      : { provider: "codex", model: "gpt-test" })),
   getComboModels: vi.fn(async () => null),
 }));
 vi.mock("@/sse/services/keyAccess.js", () => ({
@@ -177,8 +183,8 @@ vi.mock("../../open-sse/handlers/chatCore/nonStreamingHandler.js", () => ({
   handleNonStreamingResponse: vi.fn(async () => ({ success: true })),
 }));
 vi.mock("../../open-sse/handlers/chatCore/streamingHandler.js", () => ({
-  handleStreamingResponse: vi.fn(async () => ({ success: true })),
-  buildOnStreamComplete: vi.fn(() => ({ onStreamComplete: vi.fn(), streamDetailId: undefined })),
+  handleStreamingResponse: streamingHandlerMock.handleStreamingResponse,
+  buildOnStreamComplete: streamingHandlerMock.buildOnStreamComplete,
 }));
 vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
   proxyAwareFetch: vi.fn(async (url, options) => global.fetch(url, options)),
@@ -269,6 +275,7 @@ beforeEach(() => {
     return { id, ...payload };
   });
   authMocks.markAccountUnavailable.mockResolvedValue({ shouldFallback: false });
+  streamingHandlerMock.handleStreamingResponse.mockImplementation(async () => ({ success: true }));
   global.fetch = originalFetch;
 });
 
@@ -1026,5 +1033,101 @@ describe("chatCore reactive refresh gating", () => {
     expect(chatExecutor.execute).toHaveBeenCalledTimes(1);
     expect(onCredentialsRefreshed).toHaveBeenCalledWith({ providerSpecificData: { reauthRequired: true } });
     expect(options.credentials.providerSpecificData.reauthRequired).toBe(true);
+  });
+});
+
+describe("chatgpt sharing-limit rotation (real ChatGPTExecutor peek)", () => {
+  const createdFrame = 'event: response.created\ndata: {"type":"response.created","response":{"id":"resp_1"}}\n\n';
+  const sharingLimitFrame = `event: error\ndata: ${JSON.stringify({ type: "error", error: { type: "rate_limit_error", code: "subscription_sharing_usage_limit_exceeded", message: "Subscription sharing usage limit exceeded" } })}\n\n`;
+  const outputFrame = `event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: "second-account-ok" })}\n\n`;
+  const completedFrame = 'event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp_1"}}\n\n';
+
+  function chatgptConn(connectionId, availableAccountCount) {
+    return {
+      connectionId,
+      connectionName: connectionId,
+      accessToken: `at-${connectionId}`,
+      refreshToken: `rt-${connectionId}`,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      lastRefreshAt: "2026-01-01T00:00:00.000Z",
+      availableAccountCount,
+      providerSpecificData: { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing", workspaceId: "ws-1" },
+    };
+  }
+
+  async function setupSharingRotation(connections) {
+    const { ChatGPTExecutor } = await import("../../open-sse/executors/chatgpt.js");
+    const { BaseExecutor } = await import("../../open-sse/executors/base.js");
+    const realExecutor = new ChatGPTExecutor();
+    const baseSpy = vi.spyOn(BaseExecutor.prototype, "execute").mockImplementation(async (args) => ({
+      response: new Response(
+        args.credentials.connectionId === "conn-chatgpt-1"
+          ? createdFrame + sharingLimitFrame
+          : createdFrame + outputFrame + completedFrame,
+        { status: 200, headers: { "Content-Type": "text/event-stream" } },
+      ),
+    }));
+    chatExecutor.execute.mockImplementation(async (args) => realExecutor.execute(args));
+    chatExecutor.refreshCredentials.mockResolvedValue(null);
+    authMocks.getProviderCredentials.mockImplementation(async (_provider, excludeConnectionIds) => connections.find((c) => !excludeConnectionIds.has(c.connectionId)) || null);
+    db.getProviderConnectionById.mockImplementation(async (id) => connections.find((c) => c.connectionId === id) || null);
+    streamingHandlerMock.handleStreamingResponse.mockImplementation(async ({ providerResponse }) => ({ success: true, response: providerResponse }));
+    return baseSpy;
+  }
+
+  function chatgptRequest() {
+    return new Request("http://localhost/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "chatgpt/gpt-6.2-sol", stream: true, messages: [{ role: "user", content: "hi" }] }),
+    });
+  }
+
+  it("rotates to the second account when the first returns a bootstrap sharing-limit frame", async () => {
+    const connections = [chatgptConn("conn-chatgpt-1", 2), chatgptConn("conn-chatgpt-2", 2)];
+    authMocks.markAccountUnavailable.mockResolvedValue({ shouldFallback: true });
+    const baseSpy = await setupSharingRotation(connections);
+    try {
+      const { handleChat } = await import("../../src/sse/handlers/chat.js");
+      const res = await handleChat(chatgptRequest());
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toContain("second-account-ok");
+      expect(text).not.toContain("subscription_sharing_usage_limit_exceeded");
+      expect(chatExecutor.execute).toHaveBeenCalledTimes(2);
+      expect(baseSpy).toHaveBeenCalledTimes(2);
+      expect(baseSpy.mock.calls[0][0].credentials.connectionId).toBe("conn-chatgpt-1");
+      expect(baseSpy.mock.calls[1][0].credentials.connectionId).toBe("conn-chatgpt-2");
+      expect(authMocks.markAccountUnavailable).toHaveBeenCalledTimes(1);
+      const [markedId, markedStatus, markedError, markedProvider, markedModel] = authMocks.markAccountUnavailable.mock.calls[0];
+      expect(markedId).toBe("conn-chatgpt-1");
+      expect(markedStatus).toBe(429);
+      expect(markedError).toContain("Subscription sharing usage limit exceeded");
+      expect(markedProvider).toBe("chatgpt");
+      expect(markedModel).toBe("gpt-6.2-sol");
+      const secondExclude = authMocks.getProviderCredentials.mock.calls[1][1];
+      expect([...secondExclude]).toContain("conn-chatgpt-1");
+    } finally {
+      baseSpy.mockRestore();
+    }
+  });
+
+  it("surfaces 429 immediately with only the exhausted account (no loop, no same-account retry)", async () => {
+    const connections = [chatgptConn("conn-chatgpt-1", 1)];
+    authMocks.markAccountUnavailable.mockResolvedValue({ shouldFallback: true });
+    const baseSpy = await setupSharingRotation(connections);
+    try {
+      const { handleChat } = await import("../../src/sse/handlers/chat.js");
+      const res = await handleChat(chatgptRequest());
+      expect(res.status).toBe(429);
+      const text = await res.text();
+      expect(text).toContain("Subscription sharing usage limit exceeded");
+      expect(chatExecutor.execute).toHaveBeenCalledTimes(1);
+      expect(baseSpy).toHaveBeenCalledTimes(1);
+      expect(authMocks.markAccountUnavailable).toHaveBeenCalledTimes(1);
+      expect(authMocks.getProviderCredentials).toHaveBeenCalledTimes(2);
+    } finally {
+      baseSpy.mockRestore();
+    }
   });
 });

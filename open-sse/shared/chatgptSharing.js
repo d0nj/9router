@@ -1,6 +1,10 @@
-export const CHATGPT_NON_RETRYABLE_CODES = [
+export const CHATGPT_SHARING_LIMIT_CODES = [
   "subscription_sharing_usage_limit_exceeded",
   "subscription_sharing_workplace_individual_usage_limit_exceeded",
+];
+
+export const CHATGPT_NON_RETRYABLE_CODES = [
+  ...CHATGPT_SHARING_LIMIT_CODES,
   "subscription_sharing_user_not_eligible",
   "subscription_sharing_unsupported_capability",
   "subscription_sharing_route_not_supported",
