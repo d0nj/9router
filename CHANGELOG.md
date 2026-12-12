@@ -1,3 +1,11 @@
+# [0.7.0](https://github.com/d0nj/9router/compare/v0.6.0...v0.7.0) (2026-12-12)
+
+### Features
+
+* **codex:** align legacy fingerprint with desktop core and remove token-sharing login ([a20e108](https://github.com/d0nj/9router/commit/a20e10812316c478efd1f353ee705241df759538))
+* **codex:** replace legacy OAuth with ChatGPT token-sharing sign-in ([629674b](https://github.com/d0nj/9router/commit/629674be671e84e6a538b8f2260f5dde1dfbf77b))
+* **codex:** restore legacy login for backend-api inference, usage and reset credits ([8275b80](https://github.com/d0nj/9router/commit/8275b801d62c4690206054eabdbb7eb8675d2dd6))
+
 # [0.6.0](https://github.com/d0nj/9router/compare/v0.5.129...v0.6.0) (2026-12-11)
 
 ### Bug Fixes
