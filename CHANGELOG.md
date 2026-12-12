@@ -1,3 +1,9 @@
+## [0.8.1](https://github.com/d0nj/9router/compare/v0.8.0...v0.8.1) (2026-12-12)
+
+### Bug Fixes
+
+* **chatgpt:** rotate accounts on subscription sharing usage limit ([d64297d](https://github.com/d0nj/9router/commit/d64297d3d5ebf4405055af87dfcaa0938b2b6dbe))
+
 # [0.8.0](https://github.com/d0nj/9router/compare/v0.7.0...v0.8.0) (2026-12-12)
 
 ### Features
