@@ -429,15 +429,26 @@ describe("refreshCodexAndPersist helper", () => {
     expect(db.updateProviderConnection.mock.calls[0][1].accessToken).toBe("at-new");
   });
 
-  it("refuses legacy connections without calling upstream", async () => {
-    const row = codexRow({ refreshToken: "rt-legacy-1", providerSpecificData: { workspaceId: "ws-1" } });
+  it("refreshes legacy connections with the legacy grant and persists rotated tokens", async () => {
+    const row = codexRow({ refreshToken: "rt-legacy-1", providerSpecificData: { authMethod: "codex-legacy", workspaceId: "ws-1", chatgptAccountId: "ws-1" } });
     db.getProviderConnectionById.mockResolvedValue(row);
-    global.fetch = vi.fn();
+    let seen;
+    global.fetch = vi.fn(async (url, init) => {
+      seen = { url: String(url), init };
+      events.list.push("fetch:token");
+      return { ok: true, status: 200, json: async () => ({ access_token: "at-legacy-new", refresh_token: "rt-legacy-new", id_token: "id-legacy-new", expires_in: 3600 }), text: async () => "" };
+    });
     const { refreshCodexAndPersist } = await import("../../src/sse/services/tokenRefresh.js");
     const result = await refreshCodexAndPersist(row);
-    expect(result.success).toBe(false);
-    expect(result.code).toBe("legacy_codex_connection");
-    expect(global.fetch).not.toHaveBeenCalled();
+    expect(result.success).toBe(true);
+    expect(result.persisted).toBe(true);
+    expect(seen.url).toBe("https://auth.openai.com/oauth/token");
+    expect(JSON.parse(seen.init.body)).toEqual({ client_id: "app_EMoamEEZ73f0CkXaXp7hrann", grant_type: "refresh_token", refresh_token: "rt-legacy-1" });
+    const payload = db.updateProviderConnection.mock.calls.at(-1)[1];
+    expect(payload).toMatchObject({ accessToken: "at-legacy-new", refreshToken: "rt-legacy-new", idToken: "id-legacy-new" });
+    expect(payload.providerSpecificData.clientId).toBeUndefined();
+    expect(payload.providerSpecificData.workspaceId).toBe("ws-1");
+    expect(result.credentials.idToken).toBe("id-legacy-new");
   });
 });
 
@@ -670,7 +681,7 @@ describe("provider test codex probe", () => {
   });
 });
 
-describe("legacy usage endpoint gates", () => {
+describe("codex usage endpoint sharing gates", () => {
   it("usage route returns unavailable for sharing connections with zero upstream fetch", async () => {
     db.getProviderConnectionById.mockResolvedValue(codexRow());
     global.fetch = vi.fn();
@@ -682,6 +693,47 @@ describe("legacy usage endpoint gates", () => {
     expect(body).toEqual({ message: "Codex usage unavailable for ChatGPT sign-in" });
     expect(global.fetch).not.toHaveBeenCalled();
     expect(db.updateProviderConnection).not.toHaveBeenCalled();
+  });
+
+  it("usage route does not apply the sharing gate to legacy connections", async () => {
+    db.getProviderConnectionById.mockResolvedValue(codexRow({
+      authType: "access_token",
+      providerSpecificData: { workspaceId: "ws-1" },
+    }));
+    global.fetch = vi.fn();
+    const { GET } = await import("../../src/app/api/usage/[connectionId]/route.js");
+    const res = await GET(new Request("http://localhost/api/usage/conn-codex-1"), {
+      params: Promise.resolve({ connectionId: "conn-codex-1" }),
+    });
+    const body = await res.json();
+    expect(body).toEqual({ message: "Usage not available for this connection" });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it("usage route fetches wham usage for legacy oauth connections", async () => {
+    chatExecutor.needsRefresh = vi.fn(() => false);
+    db.getProviderConnectionById.mockResolvedValue(codexRow({
+      providerSpecificData: { authMethod: "codex-legacy", workspaceId: "ws-1" },
+    }));
+    let seenUrl;
+    global.fetch = vi.fn(async (url) => {
+      seenUrl = String(url);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ plan_type: "plus", rate_limit: { limit_reached: false, primary_window: { used_percent: 10, reset_at: 2000000000 } }, rate_limit_reset_credits: { available_count: 2 } }),
+        text: async () => "",
+      };
+    });
+    const { GET } = await import("../../src/app/api/usage/[connectionId]/route.js");
+    const res = await GET(new Request("http://localhost/api/usage/conn-codex-1"), {
+      params: Promise.resolve({ connectionId: "conn-codex-1" }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.plan).toBe("plus");
+    expect(body.resetCredits).toEqual({ availableCount: 2 });
+    expect(seenUrl).toContain("/wham/usage");
   });
 
   it("reset-credits routes gate sharing connections with zero upstream fetch", async () => {
@@ -703,15 +755,15 @@ describe("legacy usage endpoint gates", () => {
 });
 
 describe("translator/send codex selection", () => {
-  function sendRequest() {
+  function sendRequest(model = "gpt-test") {
     return new Request("http://localhost/api/translator/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider: "codex", model: "gpt-test", body: { input: [], stream: true } }),
+      body: JSON.stringify({ provider: "codex", model, body: { input: [], stream: true } }),
     });
   }
 
-  it("skips legacy and reauth-required rows and picks the sharing row", async () => {
+  it("picks the first eligible row and skips reauth-required rows", async () => {
     db.getProviderConnections.mockResolvedValue([
       codexRow({ id: "legacy-1", accessToken: "at-legacy", providerSpecificData: { workspaceId: "ws" } }),
       codexRow({ id: "marked-1", accessToken: "at-marked", providerSpecificData: { clientId: "oaiapp_test", authMethod: "chatgpt-token-sharing", reauthRequired: true } }),
@@ -721,15 +773,38 @@ describe("translator/send codex selection", () => {
       response: new Response("data: hi", { status: 200, headers: { "Content-Type": "text/event-stream" } }),
     });
     const { POST } = await import("../../src/app/api/translator/send/route.js");
-    const res = await POST(sendRequest());
+    const res = await POST(sendRequest("gpt-6.2-sol"));
     expect(res.status).toBe(200);
     expect(translatorExecutor.execute).toHaveBeenCalledTimes(1);
-    expect(translatorExecutor.execute.mock.calls[0][0].credentials.accessToken).toBe("at-good");
+    expect(translatorExecutor.execute.mock.calls[0][0].credentials.accessToken).toBe("at-legacy");
   });
 
-  it("returns 400 without calling the executor when only legacy/marked rows exist", async () => {
+  it("does not route sharing-catalog-only models to legacy connections", async () => {
+    db.getProviderConnections.mockResolvedValue([
+      codexRow({ id: "legacy-1", accessToken: "at-legacy", providerSpecificData: { authMethod: "codex-legacy", workspaceId: "ws" } }),
+    ]);
+    const { POST } = await import("../../src/app/api/translator/send/route.js");
+    const res = await POST(sendRequest("gpt-6.3-astra"));
+    expect(res.status).toBe(400);
+    expect(translatorExecutor.execute).not.toHaveBeenCalled();
+  });
+
+  it("uses a legacy row when only legacy and reauth-required rows exist", async () => {
     db.getProviderConnections.mockResolvedValue([
       codexRow({ id: "legacy-1", providerSpecificData: {} }),
+      codexRow({ id: "marked-1", providerSpecificData: { clientId: "oaiapp_test", reauthRequired: true } }),
+    ]);
+    translatorExecutor.execute.mockResolvedValue({
+      response: new Response("data: hi", { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+    });
+    const { POST } = await import("../../src/app/api/translator/send/route.js");
+    const res = await POST(sendRequest("gpt-6.2-sol"));
+    expect(res.status).toBe(200);
+    expect(translatorExecutor.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 400 without calling the executor when only reauth-required rows exist", async () => {
+    db.getProviderConnections.mockResolvedValue([
       codexRow({ id: "marked-1", providerSpecificData: { clientId: "oaiapp_test", reauthRequired: true } }),
     ]);
     const { POST } = await import("../../src/app/api/translator/send/route.js");
@@ -740,24 +815,36 @@ describe("translator/send codex selection", () => {
 });
 
 describe("CodexExecutor final guard", () => {
-  it("throws reauth-required for legacy-shaped credentials instead of calling upstream", async () => {
+  it("allows legacy-shaped credentials on the legacy transport and still throws for reauth-required", async () => {
     const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
     const { BaseExecutor } = await import("../../open-sse/executors/base.js");
     const spy = vi.spyOn(BaseExecutor.prototype, "execute").mockResolvedValue({ response: new Response("{}", { status: 200 }) });
     try {
-      await expect(new CodexExecutor().execute({
+      const executor = new CodexExecutor();
+      await executor.execute({
         model: "gpt-test",
         body: { input: [] },
         stream: true,
         credentials: { accessToken: "at", providerSpecificData: { workspaceId: "ws" } },
-      })).rejects.toThrow(/re-authentication/i);
-      await expect(new CodexExecutor().execute({
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      await expect(executor.execute({
         model: "gpt-test",
         body: { input: [] },
         stream: true,
         credentials: { accessToken: "at", providerSpecificData: { clientId: "oaiapp_test", reauthRequired: true } },
       })).rejects.toThrow(/re-authentication/i);
-      expect(spy).not.toHaveBeenCalled();
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(executor.buildUrl("gpt-test", true, 0, { providerSpecificData: { workspaceId: "ws" } })).toBe("https://chatgpt.com/backend-api/codex/responses");
+      expect(executor.buildUrl("gpt-test", true, 0, { providerSpecificData: { clientId: "oaiapp_test" } })).toBe("https://api.openai.com/v1/responses");
+      const legacyHeaders = executor.buildHeaders({ accessToken: "at", connectionId: "conn-1", providerSpecificData: { workspaceId: "ws-9" } }, true, null, "gpt-test", { input: [] });
+      expect(legacyHeaders.originator).toBe("codex_cli_rs");
+      expect(legacyHeaders["ChatGPT-Account-ID"]).toBe("ws-9");
+      expect(legacyHeaders.version).toBeTruthy();
+      expect(legacyHeaders["User-Agent"]).toMatch(/^codex_cli_rs\//);
+      const sharingHeaders = executor.buildHeaders({ accessToken: "at", connectionId: "conn-1", providerSpecificData: { clientId: "oaiapp_test" } }, true, null, "gpt-test", { input: [] });
+      expect(sharingHeaders.originator).toBeUndefined();
+      expect(sharingHeaders["ChatGPT-Account-ID"]).toBeUndefined();
     } finally {
       spy.mockRestore();
     }

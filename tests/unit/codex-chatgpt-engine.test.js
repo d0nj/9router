@@ -135,6 +135,27 @@ describe("legacy consumers refuse sharing credentials", () => {
     const { getCodexUsage } = await import("../../open-sse/services/usage/codex.js");
     const result = await getCodexUsage("token", null, { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" });
     expect(result).toEqual({ message: "Codex usage unavailable for ChatGPT sign-in" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("getCodexRateLimitResetCredits refuses sharing connections without upstream call", async () => {
+    const fetchMock = vi.fn();
+    global.fetch = fetchMock;
+    const { getCodexRateLimitResetCredits } = await import("../../open-sse/services/usage/codex.js");
+    await expect(
+      getCodexRateLimitResetCredits("token", null, { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" }),
+    ).rejects.toThrow("Codex usage unavailable for ChatGPT sign-in");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("consumeCodexRateLimitResetCredit refuses sharing connections without upstream call", async () => {
+    const fetchMock = vi.fn();
+    global.fetch = fetchMock;
+    const { consumeCodexRateLimitResetCredit } = await import("../../open-sse/services/usage/codex.js");
+    await expect(
+      consumeCodexRateLimitResetCredit("token", "redeem-1", null, { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" }),
+    ).rejects.toThrow("Codex usage unavailable for ChatGPT sign-in");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("STT returns unsupported for sharing connections", async () => {

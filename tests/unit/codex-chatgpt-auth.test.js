@@ -3,9 +3,11 @@ import { SignJWT, generateKeyPair, exportJWK } from "jose";
 import codex, {
   assertTokenSharingScope,
   completeChatGPTSignIn,
+  completeLegacySignIn,
   resolveIssuedClientId,
   verifyChatGPTIdToken,
 } from "../../src/lib/oauth/providers/codex.js";
+import { isChatGPTSharingConnection, isLegacyCodexConnection } from "../../open-sse/shared/chatgptSharing.js";
 import {
   CHATGPT_ATTEMPT_TTL_MS,
   cancelChatGPTAttempt,
@@ -517,5 +519,101 @@ describe("ChatGPT attempt expiry and terminal retention", () => {
     expect(terminal.result).toEqual({ error: "boom" });
     expect(terminal).not.toHaveProperty("codeVerifier");
     clearChatGPTAttempt("attempt-terminal-error");
+  });
+});
+
+describe("Legacy Codex sign-in", () => {
+  beforeEach(() => {
+    modelsMock.connections.clear();
+    modelsMock.createProviderConnection.mockClear();
+    modelsMock.updateProviderConnection.mockClear();
+  });
+
+  function legacyIdToken() {
+    const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+    return b64({ alg: "none", typ: "JWT" }) + "." + b64({
+      email: "legacy@example.com",
+      "https://api.openai.com/auth": { chatgpt_account_id: "acct-123", chatgpt_plan_type: "plus" },
+    }) + ".sig";
+  }
+
+  it("buildLegacyAuthUrl uses the legacy client, core scopes and simplified-flow params without resource", () => {
+    const url = new URL(codex.buildLegacyAuthUrl(codex.legacyConfig, REDIRECT, "state-legacy", "challenge-legacy"));
+    expect(url.origin + url.pathname).toBe("https://auth.openai.com/oauth/authorize");
+    expect(url.searchParams.get("client_id")).toBe("app_EMoamEEZ73f0CkXaXp7hrann");
+    expect(url.searchParams.get("scope")).toContain("offline_access");
+    expect(url.searchParams.get("scope")).toContain("api.connectors.invoke");
+    expect(url.searchParams.get("id_token_add_organizations")).toBe("true");
+    expect(url.searchParams.get("codex_cli_simplified_flow")).toBe("true");
+    expect(url.searchParams.get("originator")).toBe("codex_cli_rs");
+    expect(url.searchParams.get("resource")).toBeNull();
+    expect(url.searchParams.get("nonce")).toBeNull();
+    expect(url.searchParams.get("state")).toBe("state-legacy");
+    expect(url.searchParams.get("code_challenge")).toBe("challenge-legacy");
+  });
+
+  it("exchangeLegacyToken posts the legacy authorization_code grant without resource", async () => {
+    let seen;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      seen = { url, init };
+      return { ok: true, json: async () => ({ access_token: "a", refresh_token: "r" }) };
+    }));
+    await codex.exchangeLegacyToken(codex.legacyConfig, "code-1", REDIRECT, "verifier-1");
+    expect(seen.url).toBe("https://auth.openai.com/oauth/token");
+    const body = new URLSearchParams(seen.init.body.toString());
+    expect(body.get("grant_type")).toBe("authorization_code");
+    expect(body.get("client_id")).toBe("app_EMoamEEZ73f0CkXaXp7hrann");
+    expect(body.get("code")).toBe("code-1");
+    expect(body.get("code_verifier")).toBe("verifier-1");
+    expect(body.get("resource")).toBeNull();
+  });
+
+  it("mapLegacyTokens stores the id token and legacy PSD keys without a sharing client", () => {
+    const jwt = legacyIdToken();
+    const mapped = codex.mapLegacyTokens({ access_token: "access-1", refresh_token: "refresh-1", id_token: jwt, expires_in: 3600 });
+    expect(mapped.idToken).toBe(jwt);
+    expect(mapped.email).toBe("legacy@example.com");
+    expect(mapped.providerSpecificData).toEqual({
+      authMethod: "codex-legacy",
+      chatgptAccountId: "acct-123",
+      workspaceId: "acct-123",
+      chatgptPlanType: "plus",
+    });
+    expect(mapped.providerSpecificData.clientId).toBeUndefined();
+    expect(isChatGPTSharingConnection({ provider: "codex", providerSpecificData: mapped.providerSpecificData })).toBe(false);
+    expect(isLegacyCodexConnection({ provider: "codex", providerSpecificData: mapped.providerSpecificData })).toBe(true);
+  });
+
+  it("completeLegacySignIn persists a normal codex oauth connection with legacy PSD", async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ access_token: "legacy-access", refresh_token: "legacy-refresh", id_token: legacyIdToken(), expires_in: 3600 }),
+    }));
+    const attempt = { codeVerifier: "verifier-legacy", redirectUri: REDIRECT };
+    const { connection } = await completeLegacySignIn({ code: "code-legacy", attempt, fetchImpl });
+    expect(modelsMock.createProviderConnection).toHaveBeenCalledTimes(1);
+    const created = modelsMock.createProviderConnection.mock.calls[0][0];
+    expect(created.provider).toBe("codex");
+    expect(created.authType).toBe("oauth");
+    expect(created.accessToken).toBe("legacy-access");
+    expect(created.providerSpecificData.clientId).toBeUndefined();
+    expect(created.providerSpecificData.authMethod).toBe("codex-legacy");
+    expect(isChatGPTSharingConnection(connection)).toBe(false);
+    expect(isLegacyCodexConnection(connection)).toBe(true);
+  });
+
+  it("completeLegacySignIn refuses to reconnect a sharing connection", async () => {
+    modelsMock.connections.set("conn-sharing", {
+      id: "conn-sharing",
+      provider: "codex",
+      providerSpecificData: { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" },
+    });
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ access_token: "a", refresh_token: "r", id_token: legacyIdToken(), expires_in: 3600 }),
+    }));
+    const attempt = { codeVerifier: "verifier-legacy", redirectUri: REDIRECT, connectionId: "conn-sharing" };
+    await expect(completeLegacySignIn({ code: "code-legacy", attempt, fetchImpl })).rejects.toThrow("ChatGPT sign-in");
+    expect(modelsMock.updateProviderConnection).not.toHaveBeenCalled();
   });
 });

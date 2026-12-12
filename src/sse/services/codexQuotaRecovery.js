@@ -72,7 +72,6 @@ async function probeConnection(conn) {
  */
 export async function recoverCodexRateLimitLocks(providerId, model) {
   if (providerId !== "codex") return false;
-  if (providerId === "codex") return false;
 
   try {
     const connections = await getProviderConnections({ provider: providerId, isActive: true });

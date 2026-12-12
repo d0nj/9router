@@ -187,8 +187,10 @@ export function startChatGPTLoopback(expectedState, options = {}) {
         return;
       }
       try {
-        const { completeChatGPTSignIn } = await import("../providers/codex.js");
-        const { connection } = await completeChatGPTSignIn({ code, callbackClientId: url.searchParams.get("client_id") || undefined, attempt, jwks: options.jwks });
+        const { completeChatGPTSignIn, completeLegacySignIn } = await import("../providers/codex.js");
+        const { connection } = attempt.mode === "legacy"
+          ? await completeLegacySignIn({ code, attempt })
+          : await completeChatGPTSignIn({ code, callbackClientId: url.searchParams.get("client_id") || undefined, attempt, jwks: options.jwks });
         completeChatGPTAttempt(state, connection.id);
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(renderCodexResultPage(true, "You can close this window."));

@@ -256,8 +256,73 @@ export function classifyOAuthRefreshError(errorText = "", status = 0) {
   return { status, code, description, permanent };
 }
 
-export async function refreshCodexToken(refreshToken, log, clientId) {
+async function refreshLegacyCodexToken(refreshToken, log) {
+  const legacy = PROVIDER_OAUTH["codex"]?.legacy || {};
+  const tokenUrl = legacy.tokenUrl || "https://auth.openai.com/oauth/token";
+  const legacyClientId = legacy.clientId || "app_EMoamEEZ73f0CkXaXp7hrann";
+  return dedupRefresh("codex-legacy", refreshToken, async () => {
+    try {
+      const response = await fetch(tokenUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          client_id: legacyClientId,
+          grant_type: "refresh_token",
+          refresh_token: refreshToken,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        const failure = classifyOAuthRefreshError(errorText, response.status);
+        if (failure.permanent) {
+          log?.error?.("TOKEN_REFRESH", "Codex refresh token already used or invalid. Re-auth required.", {
+            status: response.status,
+            code: failure.code,
+          });
+          return { error: "unrecoverable_refresh_error", code: failure.code };
+        }
+
+        log?.error?.("TOKEN_REFRESH", "Failed to refresh Codex token", {
+          status: response.status,
+          error: errorText,
+          code: failure.code,
+          permanent: failure.permanent,
+        });
+        return null;
+      }
+
+      const tokens = await response.json();
+
+      log?.info?.("TOKEN_REFRESH", "Successfully refreshed Codex token", {
+        hasNewAccessToken: !!tokens.access_token,
+        hasNewRefreshToken: !!tokens.refresh_token,
+        hasIdToken: !!tokens.id_token,
+        expiresIn: tokens.expires_in,
+      });
+
+      return {
+        accessToken: tokens.access_token,
+        refreshToken: tokens.refresh_token || refreshToken,
+        idToken: tokens.id_token,
+        expiresIn: tokens.expires_in,
+      };
+    } catch (error) {
+      log?.error?.("TOKEN_REFRESH", "Network error refreshing Codex token: " + error.message);
+      return null;
+    }
+  }, log);
+}
+
+export async function refreshCodexToken(refreshToken, log, clientId, providerSpecificData) {
   if (!refreshToken) return null;
+  const isSharingConnection = Boolean(providerSpecificData) && (providerSpecificData.authMethod === "chatgpt-token-sharing" || Boolean(providerSpecificData.clientId));
+  if (providerSpecificData && !isSharingConnection) {
+    return refreshLegacyCodexToken(refreshToken, log);
+  }
   if (!clientId) {
     log?.error?.("TOKEN_REFRESH", "Codex refresh missing client_id. Re-auth required.", { code: "missing_client_id" });
     return { error: "unrecoverable_refresh_error", code: "missing_client_id" };

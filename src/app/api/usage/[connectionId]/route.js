@@ -9,7 +9,7 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { USAGE_APIKEY_PROVIDERS } from "@/shared/constants/providers";
 import { isLeaseConnection } from "open-sse/services/minimaxCodeLease.js";
 import { releaseRateLimitFromUsage } from "@/sse/services/auth.js";
-import { isChatGPTSharingConnection, isLegacyCodexConnection } from "open-sse/shared/chatgptSharing.js";
+import { isChatGPTSharingConnection } from "open-sse/shared/chatgptSharing.js";
 
 // Detect auth-expired messages returned by usage providers instead of throwing
 const AUTH_EXPIRED_PATTERNS = ["expired", "authentication", "unauthorized", "401", "re-authorize"];
@@ -146,7 +146,7 @@ export async function GET(request, { params }) {
       return Response.json({ error: "Connection not found" }, { status: 404 });
     }
 
-    if (connection.provider === "codex" && (isChatGPTSharingConnection(connection) || isLegacyCodexConnection(connection))) {
+    if (connection.provider === "codex" && isChatGPTSharingConnection(connection)) {
       return Response.json({ message: "Codex usage unavailable for ChatGPT sign-in" });
     }
 

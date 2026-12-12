@@ -155,6 +155,59 @@ describe("Codex Refresh Token", () => {
     });
   });
 
+  describe("legacy Codex refresh", () => {
+    it("posts JSON legacy grant with the legacy client, rotates tokens and returns idToken", async () => {
+      const { refreshCodexToken } = await import("../../open-sse/services/tokenRefresh.js");
+      const fetchMock = vi.fn().mockResolvedValue(mockResponse({
+        access_token: "legacy-access",
+        refresh_token: "legacy-rotated",
+        id_token: "legacy-id-token",
+        expires_in: 3600,
+      }));
+      global.fetch = fetchMock;
+      const result = await refreshCodexToken("legacy-refresh-1", null, undefined, { authMethod: "codex-legacy", workspaceId: "ws-1" });
+      expect(result).toMatchObject({ accessToken: "legacy-access", refreshToken: "legacy-rotated", idToken: "legacy-id-token", expiresIn: 3600 });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(String(url)).toBe("https://auth.openai.com/oauth/token");
+      expect(init.headers).toEqual(expect.objectContaining({ "Content-Type": "application/json", Accept: "application/json" }));
+      expect(JSON.parse(init.body)).toEqual({ client_id: "app_EMoamEEZ73f0CkXaXp7hrann", grant_type: "refresh_token", refresh_token: "legacy-refresh-1" });
+    });
+
+    it("executor refresh for legacy rotates idToken and keeps legacy PSD without clientId", async () => {
+      const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
+      global.fetch = vi.fn().mockResolvedValue(mockResponse({
+        access_token: "legacy-access-2",
+        refresh_token: "legacy-rotated-2",
+        id_token: "legacy-id-2",
+        expires_in: 3600,
+      }));
+      const executor = new CodexExecutor();
+      const result = await executor.refreshCredentials({
+        connectionId: "codex-legacy-1",
+        refreshToken: "legacy-refresh-2",
+        idToken: "old-id",
+        providerSpecificData: { authMethod: "codex-legacy", workspaceId: "ws-1", chatgptAccountId: "ws-1" },
+      }, null);
+      expect(result.accessToken).toBe("legacy-access-2");
+      expect(result.refreshToken).toBe("legacy-rotated-2");
+      expect(result.idToken).toBe("legacy-id-2");
+      expect(result.providerSpecificData.clientId).toBeUndefined();
+      expect(result.providerSpecificData.authMethod).toBe("codex-legacy");
+      expect(result.providerSpecificData.workspaceId).toBe("ws-1");
+      expect(result.providerSpecificData.chatgptAccountId).toBe("ws-1");
+    });
+
+    it("sharing PSD without clientId still returns missing_client_id without upstream call", async () => {
+      const { refreshCodexToken } = await import("../../open-sse/services/tokenRefresh.js");
+      const fetchMock = vi.fn().mockRejectedValue(new Error("must not be called"));
+      global.fetch = fetchMock;
+      const result = await refreshCodexToken("legacy-refresh-3", null, undefined, { authMethod: "chatgpt-token-sharing" });
+      expect(result).toEqual({ error: "unrecoverable_refresh_error", code: "missing_client_id" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe("getRefreshLeadMs (early refresh config)", () => {
     it("should return provider-specific lead time for OAuth providers", async () => {
       const { getRefreshLeadMs } = await import("../../open-sse/services/tokenRefresh.js");

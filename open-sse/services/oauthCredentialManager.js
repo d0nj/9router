@@ -5,6 +5,7 @@ import {
   refreshTokenByProvider,
 } from "./tokenRefresh.js";
 import { PROVIDER_OAUTH } from "../providers/index.js";
+import { isChatGPTSharingConnection } from "../shared/chatgptSharing.js";
 
 // Single source: codex.oauth.maxRefreshAgeMs (8 days) — proactive refresh window
 export const CODEX_MAX_REFRESH_AGE_MS = PROVIDER_OAUTH["codex"]?.maxRefreshAgeMs;
@@ -84,7 +85,7 @@ export function mergeRefreshedCredentials(provider, currentCredentials, refreshe
   const refreshToken = refreshedCredentials.refreshToken ?? currentCredentials?.refreshToken;
   if (refreshToken) next.refreshToken = refreshToken;
 
-  if (provider !== "codex") {
+  if (provider !== "codex" || !isChatGPTSharingConnection(currentCredentials)) {
     const idToken = refreshedCredentials.idToken ?? currentCredentials?.idToken;
     if (idToken) next.idToken = idToken;
   }

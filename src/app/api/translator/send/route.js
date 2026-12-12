@@ -1,6 +1,7 @@
 import { getProviderConnections, updateProviderConnection } from "@/lib/localDb.js";
 import { getExecutor } from "open-sse/index.js";
-import { isChatGPTSharingConnection, isLegacyCodexConnection, isReauthRequiredConnection } from "open-sse/shared/chatgptSharing.js";
+import { PROVIDER_OAUTH } from "open-sse/config/providers.js";
+import { isChatGPTSharingConnection, isLegacyCodexModelAccessible, isReauthRequiredConnection } from "open-sse/shared/chatgptSharing.js";
 import { refreshCodexAndPersist } from "@/sse/services/tokenRefresh.js";
 
 async function persistRefreshedCredentials(connection, newCredentials) {
@@ -44,7 +45,7 @@ export async function POST(request) {
 
     const connections = await getProviderConnections({ provider });
     const eligibleConnections = provider === "codex"
-      ? connections.filter(c => c.isActive !== false && isChatGPTSharingConnection(c) && !isLegacyCodexConnection(c) && !isReauthRequiredConnection(c))
+      ? connections.filter(c => c.isActive !== false && !isReauthRequiredConnection(c) && (isChatGPTSharingConnection(c) || isLegacyCodexModelAccessible(model, PROVIDER_OAUTH["codex"]?.legacy?.accessibleModelIds)))
       : connections.filter(c => c.isActive !== false);
     const connection = eligibleConnections[0];
     if (!connection) {

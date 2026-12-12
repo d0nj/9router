@@ -135,6 +135,7 @@ export async function GET(request, { params }) {
 
     if (action === "authorize") {
       if (provider === "codex") {
+        const isLegacyFlow = searchParams.get("flow") === "legacy";
         const reconnectId = searchParams.get("connectionId") || searchParams.get("reconnectConnectionId");
         let savedClientId;
         let email;
@@ -144,13 +145,16 @@ export async function GET(request, { params }) {
           if (!existing || existing.provider !== "codex") {
             return NextResponse.json({ error: "Connection to reconnect not found for this provider" }, { status: 404 });
           }
+          if (isLegacyFlow && (existing.providerSpecificData?.clientId || existing.providerSpecificData?.authMethod === "chatgpt-token-sharing")) {
+            return NextResponse.json({ error: "This connection uses ChatGPT sign-in. Reconnect it with ChatGPT sign-in instead." }, { status: 400 });
+          }
           connectionId = existing.id;
           savedClientId = existing.providerSpecificData?.clientId || undefined;
           email = existing.email || undefined;
         }
-        const hostId = await getOrCreateChatGPTHostId();
+        const hostId = isLegacyFlow ? undefined : await getOrCreateChatGPTHostId();
         const { codeVerifier, codeChallenge, state } = generatePKCE();
-        const nonce = generateState();
+        const nonce = isLegacyFlow ? undefined : generateState();
         const loopback = await startChatGPTLoopback(state);
         const redirectUri = loopback.redirectUri;
         const attempt = registerChatGPTAttempt({
@@ -158,17 +162,20 @@ export async function GET(request, { params }) {
           nonce,
           codeVerifier,
           redirectUri,
-          clientID: savedClientId,
-          email,
+          clientID: isLegacyFlow ? undefined : savedClientId,
+          email: isLegacyFlow ? undefined : email,
           hostId,
           connectionId,
+          mode: isLegacyFlow ? "legacy" : "sharing",
           phase: "pending",
           createdAt: Date.now(),
           loopback,
           result: {},
         });
         const { default: codexProvider } = await import("@/lib/oauth/providers/codex");
-        const authUrl = codexProvider.buildAuthUrl(codexProvider.config, redirectUri, state, codeChallenge, { nonce, hostId, savedClientId, email });
+        const authUrl = isLegacyFlow
+          ? codexProvider.buildLegacyAuthUrl(codexProvider.legacyConfig, redirectUri, state, codeChallenge)
+          : codexProvider.buildAuthUrl(codexProvider.config, redirectUri, state, codeChallenge, { nonce, hostId, savedClientId, email });
         return NextResponse.json({
           authUrl,
           state,
@@ -176,6 +183,7 @@ export async function GET(request, { params }) {
           redirectUri,
           flowType: "authorization_code_pkce",
           callbackPath: "/auth/callback",
+          ...(isLegacyFlow ? { flow: "legacy" } : {}),
           ...(connectionId ? { connectionId, reconnectConnectionId: connectionId } : {}),
         });
       }
@@ -521,14 +529,16 @@ export async function POST(request, { params }) {
           failChatGPTAttempt(String(attemptState), error);
           return NextResponse.json({ error }, { status: 400 });
         }
-        if (callbackClientId && claimed.clientID && String(callbackClientId) !== String(claimed.clientID)) {
+        if (claimed.mode !== "legacy" && callbackClientId && claimed.clientID && String(callbackClientId) !== String(claimed.clientID)) {
           const error = "ChatGPT returned a different client than this connection. Connect again.";
           failChatGPTAttempt(String(attemptState), error);
           return NextResponse.json({ error }, { status: 400 });
         }
         try {
-          const { completeChatGPTSignIn } = await import("@/lib/oauth/providers/codex");
-          const { connection } = await completeChatGPTSignIn({ code: authCode, callbackClientId, attempt: claimed });
+          const { completeChatGPTSignIn, completeLegacySignIn } = await import("@/lib/oauth/providers/codex");
+          const { connection } = claimed.mode === "legacy"
+            ? await completeLegacySignIn({ code: authCode, attempt: claimed })
+            : await completeChatGPTSignIn({ code: authCode, callbackClientId, attempt: claimed });
           completeChatGPTAttempt(String(attemptState), connection.id);
           return NextResponse.json({
             success: true,

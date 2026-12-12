@@ -28,7 +28,7 @@ import {
   refreshProviderCredentials as _refreshProviderCredentials,
   shouldRefreshCredentials as _shouldRefreshCredentials,
 } from "open-sse/services/oauthCredentialManager.js";
-import { isChatGPTSharingConnection, isReauthRequiredConnection } from "open-sse/shared/chatgptSharing.js";
+import { isReauthRequiredConnection } from "open-sse/shared/chatgptSharing.js";
 
 export const TOKEN_EXPIRY_BUFFER_MS = BUFFER_MS;
 
@@ -352,6 +352,7 @@ export async function persistCodexCredentials(connectionId, refreshedCredentials
     expiresIn: refreshedCredentials.expiresIn,
     expiresAt: refreshedCredentials.expiresAt,
     lastRefreshAt: refreshedCredentials.lastRefreshAt || new Date().toISOString(),
+    ...(refreshedCredentials.idToken ? { idToken: refreshedCredentials.idToken } : {}),
     providerSpecificData: nextPsd,
     existingProviderSpecificData: latest.providerSpecificData,
     expectedLastRefreshAt: expectedGeneration,
@@ -367,6 +368,7 @@ export async function persistCodexCredentials(connectionId, refreshedCredentials
       : normalizeExpiresAt(refreshedCredentials.expiresAt) || latest.expiresAt,
     lastRefreshAt: payload.lastRefreshAt,
     providerSpecificData: { ...latest.providerSpecificData, ...nextPsd },
+    ...(payload.idToken ? { idToken: payload.idToken } : {}),
   };
   delete credentials.providerSpecificData.reauthRequired;
   if (!persisted) {
@@ -406,9 +408,6 @@ export async function refreshCodexAndPersist(connectionIdOrConn) {
   const adopted = dbNewer && !!snapshot;
   const base = dbNewer || !snapshot ? latest : codexRowToCredentials(latestRow, snapshot, true);
   const expectedGeneration = latest.lastRefreshAt ?? null;
-  if (!isChatGPTSharingConnection(latestRow)) {
-    return { success: false, persisted: false, permanent: false, error: "Codex connection requires ChatGPT sign-in", code: "legacy_codex_connection", credentials: latest };
-  }
   if (isReauthRequiredConnection(latestRow)) {
     return { success: false, persisted: false, permanent: true, error: "Codex connection requires re-authentication", code: "reauth_required", credentials: latest };
   }

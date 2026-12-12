@@ -6,7 +6,7 @@ import { consumeCodexRateLimitResetCredit, getCodexRateLimitResetCredits } from 
 import { buildClearModelLocksUpdate } from "open-sse/services/accountFallback.js";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { refreshAndUpdateCredentials } from "../route.js";
-import { isChatGPTSharingConnection, isLegacyCodexConnection } from "open-sse/shared/chatgptSharing.js";
+import { isChatGPTSharingConnection } from "open-sse/shared/chatgptSharing.js";
 
 const AUTH_EXPIRED_PATTERNS = ["expired", "authentication", "unauthorized", "401", "re-authorize"];
 
@@ -68,7 +68,7 @@ async function getCodexConnection(connectionId) {
     return { response: Response.json({ error: "Codex reset credits are only available for Codex connections." }, { status: 400 }) };
   }
 
-  if (isChatGPTSharingConnection(connection) || isLegacyCodexConnection(connection)) {
+  if (isChatGPTSharingConnection(connection)) {
     const message = "Codex reset credits unavailable for ChatGPT sign-in";
     return { response: Response.json({ error: message, message }, { status: 501 }) };
   }

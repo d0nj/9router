@@ -1,5 +1,5 @@
 import { BaseExecutor } from "./base.js";
-import { PROVIDERS } from "../config/providers.js";
+import { PROVIDERS, PROVIDER_OAUTH } from "../config/providers.js";
 import {
   refreshProviderCredentials,
   shouldRefreshCredentials,
@@ -14,7 +14,7 @@ import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
 import { readResponsesJsonChunk, ResponsesJsonIdleTimeoutError } from "../utils/responsesJsonIdleTimeout.js";
 import { errorResponse } from "../utils/error.js";
-import { containsNonRetryableSharingCode } from "../shared/chatgptSharing.js";
+import { containsNonRetryableSharingCode, isChatGPTSharingConnection } from "../shared/chatgptSharing.js";
 
 // SSE error patterns inside 200-OK bodies. Some retry same account first; capacity rotates accounts.
 const CODEX_SSE_RETRY_PATTERNS = ["server_is_overloaded", "service_unavailable_error"];
@@ -277,6 +277,20 @@ export class CodexExecutor extends BaseExecutor {
 
   buildHeaders(credentials, stream = true, _url = null, model = null, body = null) {
     const headers = super.buildHeaders(credentials, stream);
+    if (!isChatGPTSharingConnection(credentials)) {
+      const legacySessionId = credentials?.providerSessionId || body?.prompt_cache_key || resolveCacheSessionId(body || {}, credentials) || credentials?.connectionId || "default";
+      headers["session_id"] = legacySessionId;
+      if (!headers["originator"]) headers["originator"] = "codex_cli_rs";
+      if (this.config?.cliVersion) {
+        if (!headers["version"]) headers["version"] = this.config.cliVersion;
+        if (!headers["User-Agent"]) headers["User-Agent"] = "codex_cli_rs/" + this.config.cliVersion;
+      }
+      const legacyAccountId = credentials?.providerSpecificData?.workspaceId || credentials?.providerSpecificData?.chatgptAccountId || credentials?.providerSpecificData?.accountId;
+      if (typeof legacyAccountId === "string" && legacyAccountId && !headers["ChatGPT-Account-ID"]) {
+        headers["ChatGPT-Account-ID"] = legacyAccountId;
+      }
+      return headers;
+    }
     delete headers["originator"];
     delete headers["Originator"];
     delete headers["version"];
@@ -296,6 +310,9 @@ export class CodexExecutor extends BaseExecutor {
   }
 
   buildUrl(model, stream, urlIndex = 0, credentials = null) {
+    if (credentials && !isChatGPTSharingConnection(credentials)) {
+      return PROVIDER_OAUTH["codex"]?.legacy?.responsesUrl || super.buildUrl(model, stream, urlIndex, credentials);
+    }
     return super.buildUrl(model, stream, urlIndex, credentials);
   }
 
@@ -332,7 +349,7 @@ export class CodexExecutor extends BaseExecutor {
 
   async execute(args) {
     const psd = args.credentials?.providerSpecificData;
-    if (args.credentials && (args.credentials.reauthRequired === true || psd?.reauthRequired === true || (psd && typeof psd === "object" && !psd.clientId && psd.authMethod !== "chatgpt-token-sharing"))) {
+    if (args.credentials && (args.credentials.reauthRequired === true || psd?.reauthRequired === true)) {
       throw new Error("Codex connection requires re-authentication");
     }
     if (args.body?._compact || args.body?._isCompact || args.body?.compact === true) {

@@ -45,6 +45,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   const [polling, setPolling] = useState(false);
   // trae/windsurf: choose between browser OAuth (proxy) and paste-token (import)
   const [authMode, setAuthMode] = useState("browser"); // "browser" | "paste-token"
+  const [codexFlow, setCodexFlow] = useState("sharing"); // "sharing" (default) | "legacy"
   const [pasteToken, setPasteToken] = useState("");
   const [ideStatus, setIdeStatus] = useState(null);
   const [awsquickOidcUrl, setAwsquickOidcUrl] = useState(null);
@@ -311,7 +312,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   // Start OAuth flow (plain function by design: it is only invoked from the
   // open effect via ref and from user actions, so memoization would only add
   // an identity that re-triggers effects on every parent re-render).
-  const startOAuthFlow = async () => {
+  const startOAuthFlow = async (flowOverride) => {
     if (!provider) return;
     const startGeneration = ++oauthStartGenerationRef.current;
     cancelChatGPTAttempt();
@@ -415,6 +416,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
 
       if (provider === "codex") {
         const authorizeUrl = new URL("/api/oauth/codex/authorize", window.location.origin);
+        if ((flowOverride || codexFlow) === "legacy") authorizeUrl.searchParams.set("flow", "legacy");
         if (reconnectConnectionId) authorizeUrl.searchParams.set("connectionId", reconnectConnectionId);
         const res = await fetch(authorizeUrl.toString());
         const data = await res.json();
@@ -559,6 +561,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     setDeviceData(null);
     setPolling(false);
     setAuthMode("browser");
+    setCodexFlow("sharing");
     setPasteToken("");
     setIdeStatus(null);
     setAwsquickOidcUrl(null);
@@ -881,6 +884,13 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     }
   };
 
+  const switchCodexFlow = (nextFlow) => {
+    setCodexFlow(nextFlow);
+    setError(null);
+    cancelChatGPTAttempt();
+    startOAuthFlowRef.current?.(nextFlow);
+  };
+
   // Clear session on modal close + cleanup proxy (idempotent: the owned
   // proxy is stopped at most once across effect-close, button-close, and
   // Escape/backdrop-close — all funnel through here or the close effect).
@@ -900,7 +910,9 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     ? `Reconnect ${providerInfo.name}`
     : isXaiProvider ? "Connect Grok Build OAuth" : `Connect ${providerInfo.name}`;
   const manualPlaceholder = isCodexProvider
-    ? "http://127.0.0.1:.../auth/callback?code=...&client_id=...&state=..."
+    ? (codexFlow === "legacy" || authData?.flow === "legacy")
+      ? "http://127.0.0.1:.../auth/callback?code=...&state=..."
+      : "http://127.0.0.1:.../auth/callback?code=...&client_id=...&state=..."
     : isXaiProvider
     ? "http://127.0.0.1:56121/callback?code=... or copied code"
     : isKimchiProvider
@@ -1016,6 +1028,19 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
                 <span className="text-sm">
                   {isXaiProvider ? "Waiting for Grok Build OAuth…" : "Waiting for popup authorization…"}
                 </span>
+              </div>
+            )}
+
+            {isCodexProvider && (
+              <div className="space-y-1">
+                <p className="text-xs text-text-muted">
+                  {codexFlow === "legacy"
+                    ? "Legacy Codex login — standard Codex OAuth sign-in with full Codex access (chat, models, usage and reset credits)."
+                    : "ChatGPT sign-in (token sharing) is the recommended default. Your account keeps working either way — pick the sign-in your setup needs."}
+                </p>
+                <Button variant="ghost" size="sm" onClick={() => switchCodexFlow(codexFlow === "legacy" ? "sharing" : "legacy")}>
+                  {codexFlow === "legacy" ? "Use ChatGPT sign-in instead" : "Use legacy Codex login instead"}
+                </Button>
               </div>
             )}
 
