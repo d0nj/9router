@@ -43,8 +43,8 @@ export const refreshClaudeOAuthToken = (refreshToken) =>
 export const refreshGoogleToken = (refreshToken, clientId, clientSecret) =>
   _refreshGoogleToken(refreshToken, clientId, clientSecret, log);
 
-export const refreshCodexToken = (refreshToken, clientId) =>
-  _refreshCodexToken(refreshToken, log, clientId);
+export const refreshCodexToken = (refreshToken) =>
+  _refreshCodexToken(refreshToken, log);
 
 export const refreshIflowToken = (refreshToken) =>
   _refreshIflowToken(refreshToken, log);
@@ -340,11 +340,7 @@ export async function persistCodexCredentials(connectionId, refreshedCredentials
   if (dbAdoptable) {
     return { success: true, persisted: true, permanent: false, adopted: true, credentials: latest };
   }
-  const scopes = Array.isArray(refreshedCredentials.scopes)
-    ? refreshedCredentials.scopes
-    : refreshedCredentials.providerSpecificData?.scopes;
   const nextPsd = { ...(refreshedCredentials.providerSpecificData || {}) };
-  if (scopes !== undefined) nextPsd.scopes = scopes;
   nextPsd.reauthRequired = undefined;
   const payload = {
     accessToken: refreshedCredentials.accessToken,

@@ -8,6 +8,7 @@ import { getAntigravityQuotaCache, getAntigravityModelQuota } from "./antigravit
 import { recoverCodexRateLimitLocks } from "./codexQuotaRecovery.js";
 import { PROVIDER_OAUTH } from "open-sse/config/providers.js";
 import { isChatGPTSharingConnection, isLegacyCodexModelAccessible } from "open-sse/shared/chatgptSharing.js";
+import { resolveLegacyEligibleConnectionIds } from "open-sse/shared/codexLegacyModels.js";
 import { recoverClaudeRateLimitLocks, isClaudeUsageAvailable } from "./claudeQuotaRecovery.js";
 import * as log from "../utils/logger.js";
 
@@ -136,12 +137,16 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
     const isAzureDeployment = providerId === "azure" && model;
     const azurePoolOwnsModel = isAzureDeployment && connections.some((conn) =>
       getAzureDeploymentPool(conn.providerSpecificData).includes(model));
+    const legacyEligibleIds = providerId === "codex" && requestedModel
+      ? await resolveLegacyEligibleConnectionIds(connections, requestedModel, PROVIDER_OAUTH["codex"]?.accessibleModelIds)
+      : null;
 
     // Filter out model-locked, excluded, and Antigravity quota-exhausted connections.
     const availableConnections = connections.filter(c => {
       if (excludeSet.has(c.id)) return false;
       if (providerId === "codex" && c.providerSpecificData?.reauthRequired === true) return false;
-      if (providerId === "codex" && requestedModel && !isChatGPTSharingConnection(c) && !isLegacyCodexModelAccessible(requestedModel, PROVIDER_OAUTH["codex"]?.legacy?.accessibleModelIds)) return false;
+      if (providerId === "codex" && isChatGPTSharingConnection(c)) return false;
+      if (providerId === "codex" && requestedModel && !(legacyEligibleIds ? legacyEligibleIds.has(c.id || c.connectionId) : isLegacyCodexModelAccessible(requestedModel, PROVIDER_OAUTH["codex"]?.accessibleModelIds))) return false;
       if (lockedForRequest(c)) return false;
       if (isAzureDeployment) {
         const data = c.providerSpecificData;

@@ -41,13 +41,13 @@ beforeEach(() => {
     return req;
   });
 });
-it("returns 501 for ChatGPT sign-in STT without refreshing or contacting upstream", async () => {
+it("returns 501 for old sharing rows without refreshing or contacting upstream", async () => {
   const response = await POST(request());
   expect(response.status).toBe(501);
   expect(mocks.refresh).not.toHaveBeenCalled();
   expect(mocks.httpsRequest).not.toHaveBeenCalled();
 });
-it("returns 501 for ChatGPT sign-in STT even when the refresh token is invalid", async () => {
+it("returns 501 for old sharing rows even when the refresh token is invalid", async () => {
   mocks.refresh.mockResolvedValue({ accessToken: "invalid\r\ncredential", expiresIn: 3600 });
   const response = await POST(request());
   expect(response.status).toBe(501);

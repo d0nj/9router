@@ -6,6 +6,7 @@ import codex from "../providers/registry/codex.js";
 import { convertAudio, readBounded, MAX_AUDIO_BYTES } from "./codexSttAudio.js";
 import { createErrorResult } from "../utils/error.js";
 import { isChatGPTSharingConnection } from "../shared/chatgptSharing.js";
+import { getCodexUserAgent } from "../config/appConstants.js";
 
 let active = 0;
 const failure = (status, message) => Object.assign(new Error(message), { status });
@@ -43,7 +44,7 @@ export async function transcribeCodex({ formData, credentials, signal: clientSig
   let slot = false;
   const signal = AbortSignal.any([...(clientSignal ? [clientSignal] : []), AbortSignal.timeout(60000)]);
   try {
-    if (isChatGPTSharingConnection(credentials)) throw failure(501, "Codex transcription is not available for ChatGPT sign-in");
+    if (isChatGPTSharingConnection(credentials)) throw failure(501, "Codex transcription requires re-authentication");
     const account = credentials?.providerSpecificData || {};
     const accountId = account.workspaceId || account.chatgptAccountId || account.accountId;
     if (credentials?.authType !== "oauth" || typeof credentials.accessToken !== "string" || !/^[\x21-\x7e]+$/.test(credentials.accessToken)
@@ -76,7 +77,7 @@ export async function transcribeCodex({ formData, credentials, signal: clientSig
       strictTls: true, directFetch: codexHttpFetch,
       headers: {
         Authorization: `Bearer ${credentials.accessToken}`, "ChatGPT-Account-Id": accountId,
-        "User-Agent": codex.transport.headers["User-Agent"],
+        "User-Agent": getCodexUserAgent(),
         "Content-Type": `multipart/form-data; boundary=${boundary}`, "Content-Length": String(body.length),
       },
     }, proxyOptions);

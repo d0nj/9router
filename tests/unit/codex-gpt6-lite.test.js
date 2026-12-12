@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CodexExecutor } from "../../open-sse/executors/codex.js";
+import { getCodexUserAgent } from "../../open-sse/config/appConstants.js";
 import { getModelsByProviderId } from "../../open-sse/config/providerModels.js";
 import { getCapabilitiesForModel } from "../../open-sse/providers/capabilities.js";
 import { getPricingForModel } from "../../open-sse/providers/pricing.js";
@@ -244,12 +245,12 @@ describe("Codex GPT-6 Sol/Luna transport", () => {
 
     const [url, options] = fetchMock.mock.calls[0];
     const body = JSON.parse(options.body);
-    expect(url).toBe("https://api.openai.com/v1/responses");
+    expect(url).toBe("https://chatgpt.com/backend-api/codex/responses");
     expect(options.headers["x-openai-internal-codex-responses-lite"]).toBeUndefined();
     expect(options.headers.version).toBeUndefined();
     expect(options.headers.Version).toBeUndefined();
-    expect(options.headers["User-Agent"]).toBeUndefined();
-    expect(options.headers["user-agent"]).toBeUndefined();
+    expect(options.headers.originator).toBe("codex_cli_rs");
+    expect(options.headers["User-Agent"]).toBe(getCodexUserAgent());
     expect(options.headers.Authorization).toBe("Bearer fixture-token");
     expect(options.headers["session-id"]).toBeTruthy();
     expect(options.headers["thread-id"]).toBe(options.headers["session-id"]);

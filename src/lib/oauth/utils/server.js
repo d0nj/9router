@@ -1,7 +1,7 @@
 import http from "http";
 import { URL } from "url";
 import { TRAE_CONFIG, WINDSURF_CONFIG, ZED_HOSTED_CONFIG } from "../constants/oauth.js";
-import { claimChatGPTAttempt, completeChatGPTAttempt, failChatGPTAttempt, getChatGPTAttempt, clearChatGPTAttempt } from "./chatgptAttempts.js";
+import { claimCodexAttempt, completeCodexAttempt, failCodexAttempt, getCodexAttempt, clearCodexAttempt } from "./codexAttempts.js";
 
 // Loopback origin guard for local callback proxies.
 // Legit OAuth redirects are top-level navigations (no `Origin` header); a cross-site
@@ -144,7 +144,7 @@ function renderCodexResultPage(success, message) {
 <html><head><meta charset="utf-8"><title>${title}</title><style>body{font-family:system-ui;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#f5f5f5}.c{text-align:center;padding:2rem;background:#fff;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.1)}.i{color:${color};font-size:3rem}h1{margin:1rem 0}p{color:#666}</style></head><body><div class="c"><div class="i">${icon}</div><h1>${title}</h1><p>${safeMessage}</p><p>Closing in <span id="cd">3</span>s...</p><script>let n=3;const c=document.getElementById("cd");const t=setInterval(()=>{n--;c.textContent=n;if(n<=0){clearInterval(t);window.close();}},1000);</script></div></body></html>`;
 }
 
-export function startChatGPTLoopback(expectedState, options = {}) {
+export function startCodexLoopback(expectedState, options = {}) {
   return new Promise((resolve, reject) => {
     let closed = false;
     const server = http.createServer(async (req, res) => {
@@ -168,34 +168,32 @@ export function startChatGPTLoopback(expectedState, options = {}) {
       const errorParam = url.searchParams.get("error");
       if (errorParam) {
         const message = url.searchParams.get("error_description") || errorParam;
-        failChatGPTAttempt(expectedState, message);
+        failCodexAttempt(expectedState, message);
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
         res.end(renderCodexResultPage(false, message));
         return;
       }
       const code = url.searchParams.get("code");
       if (!code) {
-        failChatGPTAttempt(expectedState, "Missing authorization code");
+        failCodexAttempt(expectedState, "Missing authorization code");
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
         res.end(renderCodexResultPage(false, "Missing authorization code"));
         return;
       }
-      const attempt = claimChatGPTAttempt(state);
+      const attempt = claimCodexAttempt(state);
       if (!attempt) {
         res.writeHead(409, { "Content-Type": "text/html; charset=utf-8" });
         res.end(renderCodexResultPage(false, "OAuth callback already received"));
         return;
       }
       try {
-        const { completeChatGPTSignIn, completeLegacySignIn } = await import("../providers/codex.js");
-        const { connection } = attempt.mode === "legacy"
-          ? await completeLegacySignIn({ code, attempt })
-          : await completeChatGPTSignIn({ code, callbackClientId: url.searchParams.get("client_id") || undefined, attempt, jwks: options.jwks });
-        completeChatGPTAttempt(state, connection.id);
+        const { completeCodexSignIn } = await import("../providers/codex.js");
+        const { connection } = await completeCodexSignIn({ code, attempt });
+        completeCodexAttempt(state, connection.id);
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(renderCodexResultPage(true, "You can close this window."));
       } catch (err) {
-        failChatGPTAttempt(state, err.message);
+        failCodexAttempt(state, err.message);
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
         res.end(renderCodexResultPage(false, err.message));
       }
@@ -230,13 +228,13 @@ export function registerCodexSession() {
 }
 
 export function getCodexSessionStatus(state) {
-  const attempt = getChatGPTAttempt(state);
+  const attempt = getCodexAttempt(state);
   if (!attempt) return null;
   return { status: attempt.phase, connectionId: attempt.result?.connectionId, error: attempt.result?.error };
 }
 
 export function clearCodexSession(state) {
-  clearChatGPTAttempt(state);
+  clearCodexAttempt(state);
 }
 
 // ───────────────────────────────────────────────────────────────────────────

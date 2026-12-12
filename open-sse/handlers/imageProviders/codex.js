@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { nowSec } from "./_base.js";
 import { PROVIDERS } from "../../config/providers.js";
 import { PROVIDER_MEDIA } from "../../providers/index.js";
-import { CODEX_CLI_VERSION } from "../../config/appConstants.js";
+import { CODEX_CLI_VERSION, CODEX_ORIGINATOR, getCodexUserAgent } from "../../config/appConstants.js";
 import { isChatGPTSharingConnection } from "../../shared/chatgptSharing.js";
 
 const CODEX_RESPONSES_URL = PROVIDERS["codex"].baseUrl;
@@ -14,8 +14,7 @@ const CODEX_RESPONSES_URL = PROVIDERS["codex"].baseUrl;
 // n/size/format controls, so preserve Responses for those requests and older virtual models.
 const CODEX_IMAGES_GENERATIONS_URL = PROVIDER_MEDIA.codex.imageConfig.baseUrl;
 const CODEX_IMAGES_EDITS_URL = CODEX_IMAGES_GENERATIONS_URL.replace(/\/generations$/, "/edits");
-const CODEX_USER_AGENT = `codex_cli_rs/${CODEX_CLI_VERSION}`;
-const CODEX_ORIGINATOR = "codex_cli_rs";
+const CODEX_USER_AGENT = getCodexUserAgent(CODEX_CLI_VERSION);
 const CODEX_MODEL_SUFFIX = "-image";
 const CODEX_REF_DETAIL = "high";
 // Only drives the image_generation tool call. Some ChatGPT accounts reject gpt-6-sol

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { getCodexUserAgent } from "../../open-sse/config/appConstants.js";
 
 vi.setConfig({ testTimeout: 30000 });
 
@@ -78,6 +79,10 @@ describe("Codex reset credits", () => {
       }),
       { strictProxy: false },
     );
+    const whamHeaders = mocks.proxyAwareFetch.mock.calls[0][1].headers;
+    expect(Object.keys(whamHeaders)).toEqual(["User-Agent", "Authorization", "Accept", "ChatGPT-Account-ID"]);
+    expect(whamHeaders["User-Agent"]).toBe(getCodexUserAgent());
+    expect(whamHeaders.originator).toBeUndefined();
     expect(result).toEqual({
       availableCount: 2,
       credits: [
@@ -178,7 +183,7 @@ describe("Codex reset credits", () => {
     );
   });
 
-  it("GET returns 501 for ChatGPT sign-in connections without refreshing or calling legacy endpoints", async () => {
+  it("GET returns 501 for old sharing rows without refreshing or calling legacy endpoints", async () => {
     mocks.getProviderConnectionById.mockResolvedValue({
       id: "conn_1",
       provider: "codex",
@@ -198,7 +203,7 @@ describe("Codex reset credits", () => {
     expect(mocks.getCodexRateLimitResetCredits).not.toHaveBeenCalled();
   });
 
-  it("POST returns 501 for ChatGPT sign-in connections without consuming credits", async () => {
+  it("POST returns 501 for old sharing rows without consuming credits", async () => {
     mocks.getProviderConnectionById.mockResolvedValue({
       id: "conn_1",
       provider: "codex",

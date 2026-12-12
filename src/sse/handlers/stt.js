@@ -103,7 +103,7 @@ export async function handleStt(request) {
     }
 
     if (provider === "codex" && isChatGPTSharingConnection(credentials)) {
-      return errorResponse(501, "Codex transcription is not available for ChatGPT sign-in");
+      return errorResponse(501, "Codex transcription requires re-authentication");
     }
 
     log.info("AUTH", `\x1b[32mUsing ${provider} account: ${credentials.connectionName}\x1b[0m`);

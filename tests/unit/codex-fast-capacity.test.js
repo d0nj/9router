@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CodexExecutor } from "../../open-sse/executors/codex.js";
+import { getCodexUserAgent } from "../../open-sse/config/appConstants.js";
 
 function streamFromText(text) {
   const encoder = new TextEncoder();
@@ -25,7 +26,7 @@ describe("Codex fast tier and capacity handling", () => {
     expect(body.reasoning.effort).toBe("xhigh");
   });
 
-  it("ignores the ChatGPT workspace header and sends sharing session headers", () => {
+  it("sends legacy workspace and session headers", () => {
     const executor = new CodexExecutor();
     const headers = executor.buildHeaders({
       accessToken: "token",
@@ -33,12 +34,10 @@ describe("Codex fast tier and capacity handling", () => {
       providerSpecificData: { chatgptAccountId: "acct_1" },
     });
 
-    expect(headers["ChatGPT-Account-ID"]).toBeUndefined();
-    expect(headers["chatgpt-account-id"]).toBeUndefined();
-    expect(headers["originator"]).toBeUndefined();
+    expect(headers["ChatGPT-Account-ID"]).toBe("acct_1");
+    expect(headers["originator"]).toBe("codex_cli_rs");
     expect(headers["version"]).toBeUndefined();
-    expect(headers["User-Agent"]).toBeUndefined();
-    expect(headers["user-agent"]).toBeUndefined();
+    expect(headers["User-Agent"]).toBe(getCodexUserAgent());
     expect(headers.Authorization).toBe("Bearer token");
     expect(headers["session-id"]).toBeTruthy();
     expect(headers["thread-id"]).toBe(headers["session-id"]);

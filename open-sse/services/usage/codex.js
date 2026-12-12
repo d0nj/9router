@@ -5,6 +5,7 @@
 import { proxyAwareFetch } from "../../utils/proxyFetch.js";
 import { U, parseResetTime, toFiniteNumber } from "./shared.js";
 import { isChatGPTSharingConnection } from "../../shared/chatgptSharing.js";
+import { getCodexUserAgent } from "../../config/appConstants.js";
 
 // Codex (OpenAI) API config
 const CODEX_CONFIG = {
@@ -112,13 +113,16 @@ function getCodexSparkRateLimit(data) {
 }
 
 export async function getCodexUsage(accessToken, proxyOptions = null, providerSpecificData = null) {
-  if (isSharingConnection(providerSpecificData)) return { message: "Codex usage unavailable for ChatGPT sign-in" };
+  if (isSharingConnection(providerSpecificData)) return { message: "Codex usage unavailable; reconnect this connection" };
   try {
+    const usageAccountId = getCodexAccountId(providerSpecificData);
     const response = await proxyAwareFetch(CODEX_CONFIG.usageUrl, {
       method: "GET",
       headers: {
+        "User-Agent": getCodexUserAgent(),
         "Authorization": `Bearer ${accessToken}`,
         "Accept": "application/json",
+        ...(usageAccountId ? { "ChatGPT-Account-ID": usageAccountId } : {}),
       },
     }, proxyOptions);
 
@@ -152,7 +156,7 @@ export async function getCodexUsage(accessToken, proxyOptions = null, providerSp
 
 export async function getCodexRateLimitResetCredits(accessToken, proxyOptions = null, providerSpecificData = null) {
   if (isSharingConnection(providerSpecificData)) {
-    throw new Error("Codex usage unavailable for ChatGPT sign-in");
+    throw new Error("Codex usage unavailable; reconnect this connection");
   }
   if (!accessToken) {
     throw new Error("No Codex access token available. Please re-authorize the connection.");
@@ -160,10 +164,9 @@ export async function getCodexRateLimitResetCredits(accessToken, proxyOptions = 
 
   const accountId = getCodexAccountId(providerSpecificData);
   const headers = {
+    "User-Agent": getCodexUserAgent(),
     "Authorization": `Bearer ${accessToken}`,
     "Accept": "application/json",
-    "OpenAI-Beta": "codex-1",
-    "originator": "codex_cli_rs",
   };
   if (accountId) headers["ChatGPT-Account-ID"] = accountId;
 
@@ -198,7 +201,7 @@ export async function getCodexRateLimitResetCredits(accessToken, proxyOptions = 
 // Consume one Codex rate-limit reset credit (irreversible, spends 1 credit)
 export async function consumeCodexRateLimitResetCredit(accessToken, redeemRequestId, proxyOptions = null, providerSpecificData = null) {
   if (isSharingConnection(providerSpecificData)) {
-    throw new Error("Codex usage unavailable for ChatGPT sign-in");
+    throw new Error("Codex usage unavailable; reconnect this connection");
   }
   if (!accessToken) {
     throw new Error("No Codex access token available. Please re-authorize the connection.");
@@ -209,13 +212,16 @@ export async function consumeCodexRateLimitResetCredit(accessToken, redeemReques
 
   let response;
   let data = null;
+  const consumeAccountId = getCodexAccountId(providerSpecificData);
   try {
     response = await proxyAwareFetch(CODEX_CONFIG.resetCreditsConsumeUrl, {
       method: "POST",
       headers: {
+        "User-Agent": getCodexUserAgent(),
         "Authorization": `Bearer ${accessToken}`,
         "Accept": "application/json",
         "Content-Type": "application/json",
+        ...(consumeAccountId ? { "ChatGPT-Account-ID": consumeAccountId } : {}),
       },
       body: JSON.stringify({ redeem_request_id: redeemRequestId }),
     }, proxyOptions);

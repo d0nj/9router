@@ -70,7 +70,7 @@ describe("Codex GPT-6 image models", () => {
     expect(result.response.headers.get("content-type")).toBe("text/event-stream");
     const [url, options] = fetchMock.mock.calls[0];
     expect(codexImageAdapter.canUseCredentials({ accessToken: "test-token" })).toBe(true);
-    expect(url).toBe("https://api.openai.com/v1/responses");
+    expect(url).toBe("https://chatgpt.com/backend-api/codex/responses");
     const upstreamBody = JSON.parse(options.body);
     expect(upstreamBody.model).toBe(model);
     expect(upstreamBody.tools).toEqual([{

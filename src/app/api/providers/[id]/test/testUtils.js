@@ -34,7 +34,7 @@ import {
 } from "@/lib/oauth/constants/oauth";
 import { buildClineHeaders } from "@/shared/utils/clineAuth";
 import { hasWebIdentityProbe, fetchWebIdentity } from "open-sse/services/webIdentity.js";
-import { fetchChatGPTModels } from "open-sse/shared/chatgptModels.js";
+import { fetchLegacyCodexModels, getLegacyAccountId } from "open-sse/shared/codexLegacyModels.js";
 import { isChatGPTSharingConnection } from "open-sse/shared/chatgptSharing.js";
 import { refreshCodexAndPersist } from "@/sse/services/tokenRefresh.js";
 
@@ -42,7 +42,7 @@ import { refreshCodexAndPersist } from "@/sse/services/tokenRefresh.js";
 const OAUTH_TEST_CONFIG = {
   claude: { checkExpiry: true, refreshable: true },
   codex: {
-    url: "https://api.openai.com/v1/models",
+    url: "https://chatgpt.com/backend-api/codex/models",
     method: "GET",
     authHeader: "Authorization",
     authPrefix: "Bearer ",
@@ -415,16 +415,14 @@ async function testOAuthConnection(connection, effectiveProxy = null) {
   }
 
   if (connection.provider === "codex") {
-    if (!isChatGPTSharingConnection(connection) || connection.providerSpecificData?.reauthRequired === true) {
-      return { valid: false, error: "Codex connection requires ChatGPT sign-in", refreshed: false, newTokens: null };
+    if (isChatGPTSharingConnection(connection) || connection.providerSpecificData?.reauthRequired === true) {
+      return { valid: false, error: "Codex connection requires re-authentication", refreshed: false, newTokens: null };
     }
     const probeCodexModels = async (token) => {
       try {
-        const models = await fetchChatGPTModels(token, {
-          fetchImpl: (url, options) => fetchWithConnectionProxy(url, options, effectiveProxy),
-        });
+        const models = await fetchLegacyCodexModels({ accessToken: token, accountId: getLegacyAccountId(connection), fetchImpl: (url, options) => fetchWithConnectionProxy(url, options, effectiveProxy) });
         if (models?.length) return { valid: true, error: null };
-        return { valid: false, error: "ChatGPT returned no models" };
+        return { valid: false, error: "Codex returned no models" };
       } catch (err) {
         const status = err?.status;
         const message = status === 401 ? "Token invalid or revoked" : status === 403 ? "Access denied" : err?.message || "API returned error";

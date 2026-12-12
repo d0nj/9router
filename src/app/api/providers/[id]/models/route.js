@@ -3,7 +3,7 @@ import { getProviderConnectionById, updateProviderConnection } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 import { GEMINI_CONFIG, ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 import { refreshGoogleToken, updateProviderCredentials, refreshCodexAndPersist } from "@/sse/services/tokenRefresh";
-import { resolveOllamaLocalHost } from "open-sse/config/providers.js";
+import { resolveOllamaLocalHost, PROVIDER_OAUTH } from "open-sse/config/providers.js";
 import { getModelsByProviderId } from "open-sse/config/providerModels.js";
 import { ANTIGRAVITY_IDE_BASE_URL, ANTIGRAVITY_IDE_USER_AGENT, ANTIGRAVITY_IDE_VERSION } from "open-sse/providers/shared.js";
 import { resolveKiroModels } from "open-sse/services/kiroModels.js";
@@ -23,8 +23,8 @@ import { resolveCommandCodeModels } from "open-sse/services/commandcodeModels.js
 import { resolveMiniMaxModels } from "open-sse/services/minimaxModels.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
-import { parseChatGPTModels, fetchChatGPTModels, CHATGPT_FALLBACK_MODELS } from "open-sse/shared/chatgptModels.js";
 import { isChatGPTSharingConnection } from "open-sse/shared/chatgptSharing.js";
+import { fetchLegacyCodexModels, primeLegacyCatalog, getLegacyAccountId } from "open-sse/shared/codexLegacyModels.js";
 
 /**
  * Fill in what the provider omitted, in the field names the pickers already read.
@@ -228,25 +228,23 @@ async function resolveZedConnectionCredentials(connection) {
   return updated;
 }
 
-const buildCodexModelsResolver = () => async (connection) => {
-  if (!connection.accessToken) {
-    return { error: "No valid token found", status: 401 };
-  }
-  if (!isChatGPTSharingConnection(connection) || connection.providerSpecificData?.reauthRequired === true) {
-    return { models: CHATGPT_FALLBACK_MODELS, warning: "ChatGPT models unavailable; using fallback catalog." };
-  }
+async function resolveLegacyCodexModelsForConnection(connection) {
+  const staticFallback = (warning) => ({
+    models: (PROVIDER_OAUTH["codex"]?.accessibleModelIds || []).map((id) => ({ id, name: id })),
+    warning,
+  });
   try {
     let models;
     try {
-      models = await fetchChatGPTModels(connection.accessToken);
+      models = await fetchLegacyCodexModels({ accessToken: connection.accessToken, accountId: getLegacyAccountId(connection) });
     } catch (error) {
       if (!((error.status === 401 || error.status === 403) && connection.refreshToken)) throw error;
       const result = await refreshCodexAndPersist(connection);
       if (!result.success || !result.credentials?.accessToken) {
         if (result.permanent) {
-          return { models: CHATGPT_FALLBACK_MODELS, warning: "ChatGPT sign-in expired; using fallback catalog." };
+          return staticFallback("Codex legacy sign-in expired; using fallback catalog.");
         }
-        return { models: CHATGPT_FALLBACK_MODELS, warning: `Codex token refresh failed: ${result.error || "persist_failed"}` };
+        return staticFallback(`Codex token refresh failed: ${result.error || "persist_failed"}`);
       }
       connection.accessToken = result.credentials.accessToken;
       if (result.credentials.refreshToken) connection.refreshToken = result.credentials.refreshToken;
@@ -254,14 +252,27 @@ const buildCodexModelsResolver = () => async (connection) => {
         connection.providerSpecificData = { ...(connection.providerSpecificData || {}), ...result.credentials.providerSpecificData };
       }
       connection.lastRefreshAt = result.credentials.lastRefreshAt || connection.lastRefreshAt;
-      models = await fetchChatGPTModels(result.credentials.accessToken);
+      models = await fetchLegacyCodexModels({ accessToken: result.credentials.accessToken, accountId: getLegacyAccountId(connection) });
     }
-    if (models?.length) return { models };
-    return { models: CHATGPT_FALLBACK_MODELS, warning: "ChatGPT returned no models; using fallback catalog." };
+    if (models?.length) {
+      const catalog = primeLegacyCatalog(connection, models);
+      if (catalog.pickerModels.length) return { models: catalog.pickerModels };
+    }
+    return staticFallback("Codex legacy returned no models; using fallback catalog.");
   } catch (error) {
-    console.log("Failed to fetch Codex models (falling back to static):", error.message);
-    return { models: CHATGPT_FALLBACK_MODELS, warning: "Failed to fetch Codex models: " + error.message };
+    console.log("Failed to fetch legacy Codex models (falling back to static):", error.message);
+    return staticFallback("Failed to fetch legacy Codex models: " + error.message);
   }
+}
+
+const buildCodexModelsResolver = () => async (connection) => {
+  if (!connection.accessToken) {
+    return { error: "No valid token found", status: 401 };
+  }
+  if (isChatGPTSharingConnection(connection)) {
+    return { error: "Codex connection requires re-authentication", status: 401 };
+  }
+  return resolveLegacyCodexModelsForConnection(connection);
 };
 
 // Provider models endpoints configuration

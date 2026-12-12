@@ -45,7 +45,6 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   const [polling, setPolling] = useState(false);
   // trae/windsurf: choose between browser OAuth (proxy) and paste-token (import)
   const [authMode, setAuthMode] = useState("browser"); // "browser" | "paste-token"
-  const [codexFlow, setCodexFlow] = useState("sharing"); // "sharing" (default) | "legacy"
   const [pasteToken, setPasteToken] = useState("");
   const [ideStatus, setIdeStatus] = useState(null);
   const [awsquickOidcUrl, setAwsquickOidcUrl] = useState(null);
@@ -57,7 +56,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   // gated on this — parent re-renders can never spam it, and a close stops
   // the owned proxy exactly once.
   const flowRef = useRef({ proxyStarted: false, proxyProvider: null, stopSent: false });
-  const chatgptAttemptRef = useRef(null);
+  const codexAttemptRef = useRef(null);
   const oauthStartGenerationRef = useRef(0);
   // Parent callbacks are stored in refs so effect/callback identities stay
   // stable across parent re-renders (the page passes fresh inline closures).
@@ -139,7 +138,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     }
   }, [authData]);
 
-  const submitCodexCallback = useCallback(async (codeValue, clientIdValue, stateValue) => {
+  const submitCodexCallback = useCallback(async (codeValue, stateValue) => {
     const attemptState = stateValue || authData?.state;
     if (stateValue && authData?.state && stateValue !== authData.state) {
       setError("This URL belongs to a different sign-in");
@@ -150,7 +149,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       const res = await fetch("/api/oauth/codex/exchange", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: codeValue, client_id: clientIdValue || undefined, state: attemptState }),
+        body: JSON.stringify({ code: codeValue, state: attemptState }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
@@ -236,11 +235,11 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     }
   }, []);
 
-  const cancelChatGPTAttempt = useCallback((attemptStateOverride) => {
-    const attemptState = attemptStateOverride || chatgptAttemptRef.current;
+  const cancelCodexAttempt = useCallback((attemptStateOverride) => {
+    const attemptState = attemptStateOverride || codexAttemptRef.current;
     if (!attemptState) return;
-    if (!attemptStateOverride || chatgptAttemptRef.current === attemptStateOverride) {
-      chatgptAttemptRef.current = null;
+    if (!attemptStateOverride || codexAttemptRef.current === attemptStateOverride) {
+      codexAttemptRef.current = null;
     }
     fetch("/api/oauth/codex/cancel-attempt", {
       method: "POST",
@@ -312,10 +311,10 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   // Start OAuth flow (plain function by design: it is only invoked from the
   // open effect via ref and from user actions, so memoization would only add
   // an identity that re-triggers effects on every parent re-render).
-  const startOAuthFlow = async (flowOverride) => {
+  const startOAuthFlow = async () => {
     if (!provider) return;
     const startGeneration = ++oauthStartGenerationRef.current;
-    cancelChatGPTAttempt();
+    cancelCodexAttempt();
     callbackProcessedRef.current = false;
     setAwsquickOidcUrl(null);
     setCallbackUrl("");
@@ -416,16 +415,15 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
 
       if (provider === "codex") {
         const authorizeUrl = new URL("/api/oauth/codex/authorize", window.location.origin);
-        if ((flowOverride || codexFlow) === "legacy") authorizeUrl.searchParams.set("flow", "legacy");
         if (reconnectConnectionId) authorizeUrl.searchParams.set("connectionId", reconnectConnectionId);
         const res = await fetch(authorizeUrl.toString());
         const data = await res.json();
         if (startGeneration !== oauthStartGenerationRef.current || !isOpenRef.current) {
-          if (data?.state) cancelChatGPTAttempt(data.state);
+          if (data?.state) cancelCodexAttempt(data.state);
           return;
         }
         if (!res.ok) throw new Error(data.error);
-        chatgptAttemptRef.current = data.state || null;
+        codexAttemptRef.current = data.state || null;
         setAuthData({ ...data, codexServerSide: true });
         setStep("waiting");
         popupRef.current = window.open(data.authUrl, "oauth_popup", "width=600,height=700");
@@ -561,13 +559,12 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     setDeviceData(null);
     setPolling(false);
     setAuthMode("browser");
-    setCodexFlow("sharing");
     setPasteToken("");
     setIdeStatus(null);
     setAwsquickOidcUrl(null);
     pollingAbortRef.current = false;
     callbackProcessedRef.current = false;
-    chatgptAttemptRef.current = null;
+    codexAttemptRef.current = null;
     flowRef.current = { proxyStarted: false, proxyProvider: null, stopSent: false };
     // Best-effort IDE detection for paste-token providers (Trae/Windsurf)
     if (PASTE_TOKEN_PROVIDERS[provider]) {
@@ -589,18 +586,18 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     pollingAbortRef.current = true;
     openedRef.current = false;
     stopOwnedProxy();
-    cancelChatGPTAttempt();
+    cancelCodexAttempt();
     flowRef.current = { proxyStarted: false, proxyProvider: null, stopSent: false };
-  }, [isOpen, provider, stopOwnedProxy, cancelChatGPTAttempt]);
+  }, [isOpen, provider, stopOwnedProxy, cancelCodexAttempt]);
 
   useEffect(() => {
     return () => {
       oauthStartGenerationRef.current += 1;
       pollingAbortRef.current = true;
       stopOwnedProxy();
-      cancelChatGPTAttempt();
+      cancelCodexAttempt();
     };
-  }, [stopOwnedProxy, cancelChatGPTAttempt]);
+  }, [stopOwnedProxy, cancelCodexAttempt]);
 
   // Server-side proxy mode (codex/xai fixed-port + trae/windsurf dynamic-port):
   // poll status until the proxy auto-exchanges and saves the connection.
@@ -664,7 +661,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     const handleCallback = async (data) => {
       if (callbackProcessedRef.current) return; // Already processed
 
-      const { code, token, state, client_id: callbackClientId, error: callbackError, errorDescription } = data;
+      const { code, token, state, error: callbackError, errorDescription } = data;
 
       if (callbackError) {
         callbackProcessedRef.current = true;
@@ -676,7 +673,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
       if (provider === "codex") {
         if (!code && !token) return;
         callbackProcessedRef.current = true;
-        await submitCodexCallback(code || token, callbackClientId, state);
+        await submitCodexCallback(code || token, state);
         return;
       }
 
@@ -821,9 +818,8 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
 
       // Detect raw JWT access token (starts with eyJ) — skip URL parsing
       if (provider === "codex" && input) {
-        if (input.startsWith("eyJ")) throw new Error("Paste the full ChatGPT callback URL from your browser");
+        if (input.startsWith("eyJ")) throw new Error("Paste the full Codex callback URL from your browser");
         let codeValue = input;
-        let clientIdValue;
         let stateValue = authData?.state;
         if (input.includes("://") || input.includes("?")) {
           const parsed = new URL(input);
@@ -834,11 +830,10 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
             throw new Error("This URL belongs to a different sign-in");
           }
           codeValue = parsed.searchParams.get("code") || codeValue;
-          clientIdValue = parsed.searchParams.get("client_id") || undefined;
           stateValue = pastedState || stateValue;
         }
-        if (!codeValue || codeValue.startsWith("eyJ")) throw new Error("Paste the full ChatGPT callback URL from your browser");
-        await submitCodexCallback(codeValue, clientIdValue, stateValue);
+        if (!codeValue || codeValue.startsWith("eyJ")) throw new Error("Paste the full Codex callback URL from your browser");
+        await submitCodexCallback(codeValue, stateValue);
         return;
       }
 
@@ -884,22 +879,15 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     }
   };
 
-  const switchCodexFlow = (nextFlow) => {
-    setCodexFlow(nextFlow);
-    setError(null);
-    cancelChatGPTAttempt();
-    startOAuthFlowRef.current?.(nextFlow);
-  };
-
   // Clear session on modal close + cleanup proxy (idempotent: the owned
   // proxy is stopped at most once across effect-close, button-close, and
   // Escape/backdrop-close — all funnel through here or the close effect).
   const handleClose = useCallback(() => {
     oauthStartGenerationRef.current += 1;
     stopOwnedProxy();
-    cancelChatGPTAttempt();
+    cancelCodexAttempt();
     onCloseRef.current();
-  }, [stopOwnedProxy, cancelChatGPTAttempt]);
+  }, [stopOwnedProxy, cancelCodexAttempt]);
 
   if (!provider || !providerInfo) return null;
   const isXaiProvider = provider === "xai";
@@ -910,9 +898,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
     ? `Reconnect ${providerInfo.name}`
     : isXaiProvider ? "Connect Grok Build OAuth" : `Connect ${providerInfo.name}`;
   const manualPlaceholder = isCodexProvider
-    ? (codexFlow === "legacy" || authData?.flow === "legacy")
-      ? "http://127.0.0.1:.../auth/callback?code=...&state=..."
-      : "http://127.0.0.1:.../auth/callback?code=...&client_id=...&state=..."
+    ? "http://127.0.0.1:.../auth/callback?code=...&state=..."
     : isXaiProvider
     ? "http://127.0.0.1:56121/callback?code=... or copied code"
     : isKimchiProvider
@@ -1028,19 +1014,6 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
                 <span className="text-sm">
                   {isXaiProvider ? "Waiting for Grok Build OAuth…" : "Waiting for popup authorization…"}
                 </span>
-              </div>
-            )}
-
-            {isCodexProvider && (
-              <div className="space-y-1">
-                <p className="text-xs text-text-muted">
-                  {codexFlow === "legacy"
-                    ? "Legacy Codex login — standard Codex OAuth sign-in with full Codex access (chat, models, usage and reset credits)."
-                    : "ChatGPT sign-in (token sharing) is the recommended default. Your account keeps working either way — pick the sign-in your setup needs."}
-                </p>
-                <Button variant="ghost" size="sm" onClick={() => switchCodexFlow(codexFlow === "legacy" ? "sharing" : "legacy")}>
-                  {codexFlow === "legacy" ? "Use ChatGPT sign-in instead" : "Use legacy Codex login instead"}
-                </Button>
               </div>
             )}
 

@@ -69,7 +69,7 @@ async function getCodexConnection(connectionId) {
   }
 
   if (isChatGPTSharingConnection(connection)) {
-    const message = "Codex reset credits unavailable for ChatGPT sign-in";
+    const message = "Codex reset credits unavailable; reconnect this connection";
     return { response: Response.json({ error: message, message }, { status: 501 }) };
   }
 

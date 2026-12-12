@@ -147,7 +147,7 @@ const REFRESH_HANDLERS = {
   // DPoP-bound grant: the proof key lives in providerSpecificData.dpopJwk
   "google-ai-plan": (c, log) => refreshGoogleAiPlanToken(c, log),
   claude: (c, log) => refreshClaudeOAuthToken(c.refreshToken, log),
-  codex: (c, log) => refreshCodexToken(c.refreshToken, log, c.providerSpecificData?.clientId, c.providerSpecificData),
+  codex: (c, log) => refreshCodexToken(c.refreshToken, log),
   iflow: (c, log) => refreshIflowToken(c.refreshToken, log),
   github: (c, log) => refreshGitHubToken(c.refreshToken, log),
   kiro: (c, log) => refreshKiroToken(c.refreshToken, c.providerSpecificData, log),

@@ -44,9 +44,9 @@ import {
   clearXiaomiMimoSession,
 } from "@/lib/oauth/utils/server";
 import { detectIdeInstalled } from "@/lib/oauth/utils/ideDetect";
-import { generatePKCE, generateState } from "@/lib/oauth/utils/pkce";
-import { registerChatGPTAttempt, getChatGPTAttempt, claimChatGPTAttempt, completeChatGPTAttempt, failChatGPTAttempt, cancelChatGPTAttempt, getOrCreateChatGPTHostId } from "@/lib/oauth/utils/chatgptAttempts";
-import { startChatGPTLoopback } from "@/lib/oauth/utils/server";
+import { generatePKCE } from "@/lib/oauth/utils/pkce";
+import { registerCodexAttempt, getCodexAttempt, claimCodexAttempt, completeCodexAttempt, failCodexAttempt, cancelCodexAttempt } from "@/lib/oauth/utils/codexAttempts";
+import { startCodexLoopback } from "@/lib/oauth/utils/server";
 import { ZED_HOSTED_CONFIG } from "@/lib/oauth/constants/oauth";
 
 async function completeXaiManualCode(code, state) {
@@ -101,17 +101,6 @@ async function saveOAuthConnection(provider, data, reconnectConnectionId) {
   const { name, priority, isActive, providerSpecificData, expiresAt, ...tokenFields } = data;
   // Drop empty values so a provider that omits e.g. email doesn't blank the stored one.
   const fresh = Object.fromEntries(Object.entries(tokenFields).filter(([, v]) => v != null));
-  if (provider === "codex" && providerSpecificData) {
-    const mergedPsd = { ...(existing.providerSpecificData || {}), ...providerSpecificData };
-    for (const key of ["idToken", "chatgptAccountId", "workspaceId", "chatgptPlanType", "reauthRequired"]) delete mergedPsd[key];
-    const { idToken: _legacyIdToken, ...restFresh } = fresh;
-    return updateProviderConnection(existing.id, {
-      ...restFresh,
-      idToken: undefined,
-      expiresAt,
-      providerSpecificData: mergedPsd,
-    });
-  }
   return updateProviderConnection(existing.id, {
     ...fresh,
     expiresAt,
@@ -135,55 +124,39 @@ export async function GET(request, { params }) {
 
     if (action === "authorize") {
       if (provider === "codex") {
-        const isLegacyFlow = searchParams.get("flow") === "legacy";
         const reconnectId = searchParams.get("connectionId") || searchParams.get("reconnectConnectionId");
-        let savedClientId;
-        let email;
         let connectionId;
         if (reconnectId) {
           const existing = await getProviderConnectionById(String(reconnectId));
           if (!existing || existing.provider !== "codex") {
             return NextResponse.json({ error: "Connection to reconnect not found for this provider" }, { status: 404 });
           }
-          if (isLegacyFlow && (existing.providerSpecificData?.clientId || existing.providerSpecificData?.authMethod === "chatgpt-token-sharing")) {
-            return NextResponse.json({ error: "This connection uses ChatGPT sign-in. Reconnect it with ChatGPT sign-in instead." }, { status: 400 });
+          if (existing.providerSpecificData?.clientId || existing.providerSpecificData?.authMethod === "chatgpt-token-sharing") {
+            return NextResponse.json({ error: "Codex connection requires re-authentication" }, { status: 400 });
           }
           connectionId = existing.id;
-          savedClientId = existing.providerSpecificData?.clientId || undefined;
-          email = existing.email || undefined;
         }
-        const hostId = isLegacyFlow ? undefined : await getOrCreateChatGPTHostId();
         const { codeVerifier, codeChallenge, state } = generatePKCE();
-        const nonce = isLegacyFlow ? undefined : generateState();
-        const loopback = await startChatGPTLoopback(state);
+        const loopback = await startCodexLoopback(state);
         const redirectUri = loopback.redirectUri;
-        const attempt = registerChatGPTAttempt({
+        registerCodexAttempt({
           state,
-          nonce,
           codeVerifier,
           redirectUri,
-          clientID: isLegacyFlow ? undefined : savedClientId,
-          email: isLegacyFlow ? undefined : email,
-          hostId,
           connectionId,
-          mode: isLegacyFlow ? "legacy" : "sharing",
           phase: "pending",
           createdAt: Date.now(),
           loopback,
           result: {},
         });
         const { default: codexProvider } = await import("@/lib/oauth/providers/codex");
-        const authUrl = isLegacyFlow
-          ? codexProvider.buildLegacyAuthUrl(codexProvider.legacyConfig, redirectUri, state, codeChallenge)
-          : codexProvider.buildAuthUrl(codexProvider.config, redirectUri, state, codeChallenge, { nonce, hostId, savedClientId, email });
+        const authUrl = codexProvider.buildAuthUrl(codexProvider.config, redirectUri, state, codeChallenge);
         return NextResponse.json({
           authUrl,
           state,
-          nonce,
           redirectUri,
           flowType: "authorization_code_pkce",
           callbackPath: "/auth/callback",
-          ...(isLegacyFlow ? { flow: "legacy" } : {}),
           ...(connectionId ? { connectionId, reconnectConnectionId: connectionId } : {}),
         });
       }
@@ -232,7 +205,7 @@ export async function GET(request, { params }) {
       const codeVerifier = searchParams.get("code_verifier");
       const redirectUri = searchParams.get("redirect_uri");
       if (provider === "codex") {
-        return NextResponse.json({ error: "deprecated: use Sign in with ChatGPT" }, { status: 410 });
+        return NextResponse.json({ error: "deprecated: use Codex sign-in" }, { status: 410 });
       }
       // Trae/Windsurf/Zed use a dynamic-port local callback server (singleton session,
       // state is registered separately via /register-session after /authorize).
@@ -283,7 +256,7 @@ export async function GET(request, { params }) {
         return NextResponse.json({ error: "Missing state" }, { status: 400 });
       }
       if (provider === "codex") {
-        const attempt = getChatGPTAttempt(state);
+        const attempt = getCodexAttempt(state);
         if (!attempt) return NextResponse.json({ status: "unknown" });
         return NextResponse.json({
           status: attempt.phase,
@@ -328,7 +301,7 @@ export async function GET(request, { params }) {
       else if (provider === "zed") stopZedProxy();
       else if (provider === "xai") stopXaiProxy();
       else if (provider === "awsquick") stopAwsQuickProxy();
-      else if (provider === "codex") { const attemptState = searchParams.get("state"); if (attemptState) cancelChatGPTAttempt(attemptState); }
+      else if (provider === "codex") { const attemptState = searchParams.get("state"); if (attemptState) cancelCodexAttempt(attemptState); }
       else if (provider === "xiaomi-mimo") stopXiaomiMimoProxy();
       else return NextResponse.json({ error: "Proxy only supported for codex/xai/awsquick/trae/windsurf/zed/xiaomi-mimo" }, { status: 400 });
       return NextResponse.json({ success: true });
@@ -489,7 +462,7 @@ export async function POST(request, { params }) {
       }
       const attemptState = body?.state;
       if (!attemptState) return NextResponse.json({ error: "Missing state" }, { status: 400 });
-      cancelChatGPTAttempt(String(attemptState));
+      cancelCodexAttempt(String(attemptState));
       return NextResponse.json({ success: true });
     }
 
@@ -498,7 +471,6 @@ export async function POST(request, { params }) {
 
       if (provider === "codex") {
         let authCode = typeof code === "string" ? code.trim() : "";
-        let callbackClientId = body.client_id || body.clientId || undefined;
         const bodyState = state ? String(state) : undefined;
         let urlState;
         if (authCode && (authCode.includes("://") || authCode.includes("?"))) {
@@ -507,7 +479,6 @@ export async function POST(request, { params }) {
             const callbackError = parsed.searchParams.get("error");
             if (callbackError) throw new Error(parsed.searchParams.get("error_description") || callbackError);
             if (parsed.searchParams.get("code")) authCode = parsed.searchParams.get("code");
-            callbackClientId = callbackClientId || parsed.searchParams.get("client_id") || undefined;
             urlState = parsed.searchParams.get("state") || undefined;
           } catch (err) {
             if (!(err instanceof TypeError)) throw err;
@@ -519,27 +490,20 @@ export async function POST(request, { params }) {
         const attemptState = urlState || bodyState;
         if (!attemptState) return NextResponse.json({ error: "Missing state" }, { status: 400 });
         if (!authCode) return NextResponse.json({ error: "Missing authorization code" }, { status: 400 });
-        const existingAttempt = getChatGPTAttempt(String(attemptState));
-        if (!existingAttempt) return NextResponse.json({ error: "ChatGPT sign-in attempt not found; restart the sign-in" }, { status: 400 });
-        const claimed = claimChatGPTAttempt(String(attemptState));
+        const existingAttempt = getCodexAttempt(String(attemptState));
+        if (!existingAttempt) return NextResponse.json({ error: "Codex sign-in attempt not found; restart the sign-in" }, { status: 400 });
+        const claimed = claimCodexAttempt(String(attemptState));
         if (!claimed) return NextResponse.json({ error: "OAuth callback already received" }, { status: 409 });
         const bodyConnectionId = body.connectionId || body.reconnectConnectionId || reconnectConnectionId || undefined;
         if (bodyConnectionId && String(bodyConnectionId) !== String(claimed.connectionId || "")) {
           const error = "Reconnect target does not match this sign-in attempt; restart the sign-in";
-          failChatGPTAttempt(String(attemptState), error);
-          return NextResponse.json({ error }, { status: 400 });
-        }
-        if (claimed.mode !== "legacy" && callbackClientId && claimed.clientID && String(callbackClientId) !== String(claimed.clientID)) {
-          const error = "ChatGPT returned a different client than this connection. Connect again.";
-          failChatGPTAttempt(String(attemptState), error);
+          failCodexAttempt(String(attemptState), error);
           return NextResponse.json({ error }, { status: 400 });
         }
         try {
-          const { completeChatGPTSignIn, completeLegacySignIn } = await import("@/lib/oauth/providers/codex");
-          const { connection } = claimed.mode === "legacy"
-            ? await completeLegacySignIn({ code: authCode, attempt: claimed })
-            : await completeChatGPTSignIn({ code: authCode, callbackClientId, attempt: claimed });
-          completeChatGPTAttempt(String(attemptState), connection.id);
+          const { completeCodexSignIn } = await import("@/lib/oauth/providers/codex");
+          const { connection } = await completeCodexSignIn({ code: authCode, attempt: claimed });
+          completeCodexAttempt(String(attemptState), connection.id);
           return NextResponse.json({
             success: true,
             connection: {
@@ -550,7 +514,7 @@ export async function POST(request, { params }) {
             },
           });
         } catch (err) {
-          failChatGPTAttempt(String(attemptState), err.message);
+          failCodexAttempt(String(attemptState), err.message);
           throw err;
         }
       }

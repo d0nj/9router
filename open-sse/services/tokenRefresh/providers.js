@@ -1,5 +1,5 @@
 import { PROVIDERS, PROVIDER_OAUTH } from "../../config/providers.js";
-import { OAUTH_ENDPOINTS, GITHUB_COPILOT, buildKimiHeaders } from "../../config/appConstants.js";
+import { OAUTH_ENDPOINTS, GITHUB_COPILOT, buildKimiHeaders, CODEX_ORIGINATOR, getCodexUserAgent } from "../../config/appConstants.js";
 import { proxyAwareFetch } from "../../utils/proxyFetch.js";
 import { dedupRefresh } from "./dedup.js";
 import { buildExternalIdpRefreshParams } from "../../../src/lib/oauth/kiroExternalIdp.js";
@@ -257,7 +257,7 @@ export function classifyOAuthRefreshError(errorText = "", status = 0) {
 }
 
 async function refreshLegacyCodexToken(refreshToken, log) {
-  const legacy = PROVIDER_OAUTH["codex"]?.legacy || {};
+  const legacy = PROVIDER_OAUTH["codex"] || {};
   const tokenUrl = legacy.tokenUrl || "https://auth.openai.com/oauth/token";
   const legacyClientId = legacy.clientId || "app_EMoamEEZ73f0CkXaXp7hrann";
   return dedupRefresh("codex-legacy", refreshToken, async () => {
@@ -265,6 +265,8 @@ async function refreshLegacyCodexToken(refreshToken, log) {
       const response = await fetch(tokenUrl, {
         method: "POST",
         headers: {
+          originator: CODEX_ORIGINATOR,
+          "User-Agent": getCodexUserAgent(),
           "Content-Type": "application/json",
           Accept: "application/json",
         },
@@ -272,6 +274,7 @@ async function refreshLegacyCodexToken(refreshToken, log) {
           client_id: legacyClientId,
           grant_type: "refresh_token",
           refresh_token: refreshToken,
+          refresh_reason: "proactive_expiry",
         }),
       });
 
@@ -317,73 +320,9 @@ async function refreshLegacyCodexToken(refreshToken, log) {
   }, log);
 }
 
-export async function refreshCodexToken(refreshToken, log, clientId, providerSpecificData) {
+export async function refreshCodexToken(refreshToken, log) {
   if (!refreshToken) return null;
-  const isSharingConnection = Boolean(providerSpecificData) && (providerSpecificData.authMethod === "chatgpt-token-sharing" || Boolean(providerSpecificData.clientId));
-  if (providerSpecificData && !isSharingConnection) {
-    return refreshLegacyCodexToken(refreshToken, log);
-  }
-  if (!clientId) {
-    log?.error?.("TOKEN_REFRESH", "Codex refresh missing client_id. Re-auth required.", { code: "missing_client_id" });
-    return { error: "unrecoverable_refresh_error", code: "missing_client_id" };
-  }
-  const tokenUrl = PROVIDER_OAUTH["codex"]?.tokenUrl || PROVIDERS.codex?.tokenUrl || OAUTH_ENDPOINTS.openai?.token || "https://auth.openai.com/api/accounts/oauth/token";
-  const resource = PROVIDER_OAUTH["codex"]?.resource || PROVIDERS.codex?.resource || PROVIDERS.codex?.oauth?.resource || "https://api.openai.com/v1";
-  return dedupRefresh("codex:" + clientId, refreshToken, async () => {
-    try {
-      const response = await fetch(tokenUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-        },
-        body: new URLSearchParams({
-          grant_type: "refresh_token",
-          client_id: clientId,
-          refresh_token: refreshToken,
-          resource,
-        }),
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        const failure = classifyOAuthRefreshError(errorText, response.status);
-        if (failure.permanent) {
-          log?.error?.("TOKEN_REFRESH", "Codex refresh token already used or invalid. Re-auth required.", {
-            status: response.status,
-            code: failure.code,
-          });
-          return { error: "unrecoverable_refresh_error", code: failure.code };
-        }
-
-        log?.error?.("TOKEN_REFRESH", "Failed to refresh Codex token", {
-          status: response.status,
-          error: errorText,
-          code: failure.code,
-          permanent: failure.permanent,
-        });
-        return null;
-      }
-
-      const tokens = await response.json();
-
-      log?.info?.("TOKEN_REFRESH", "Successfully refreshed Codex token", {
-        hasNewAccessToken: !!tokens.access_token,
-        hasNewRefreshToken: !!tokens.refresh_token,
-        expiresIn: tokens.expires_in,
-      });
-
-      return {
-        accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token || refreshToken,
-        expiresIn: tokens.expires_in ?? 3600,
-        scopes: tokens.scope?.split(" ").filter(Boolean),
-      };
-    } catch (error) {
-      log?.error?.("TOKEN_REFRESH", `Network error refreshing Codex token: ${error.message}`);
-      return null;
-    }
-  }, log);
+  return refreshLegacyCodexToken(refreshToken, log);
 }
 
 async function resolveKiroProfileArnPatch(providerSpecificData, accessToken, refreshedArn) {

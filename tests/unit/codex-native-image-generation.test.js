@@ -148,7 +148,7 @@ describe("legacy Codex image Responses compatibility", () => {
     vi.stubGlobal("fetch", fetchMock);
     const result = await handleImageGenerationCore(request({ body: { prompt: "cat", ...controls } }));
     expect(result.success).toBe(true);
-    expect(fetchMock.mock.calls[0][0]).toBe("https://api.openai.com/v1/responses");
+    expect(fetchMock.mock.calls[0][0]).toBe("https://chatgpt.com/backend-api/codex/responses");
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toHaveProperty("tools");
   });
 
@@ -196,7 +196,7 @@ describe("legacy Codex image Responses compatibility", () => {
     vi.stubGlobal("fetch", fetchMock);
     const result = await handleImageGenerationCore(request({ body: { prompt: "Edit this image", image: "data:image/png;base64,cmVm", ...controls } }));
     expect(result.success).toBe(true);
-    expect(fetchMock.mock.calls[0][0]).toBe("https://api.openai.com/v1/responses");
+    expect(fetchMock.mock.calls[0][0]).toBe("https://chatgpt.com/backend-api/codex/responses");
     expect(JSON.parse(fetchMock.mock.calls[0][1].body).input[0].content).toContainEqual({ type: "input_image", image_url: "data:image/png;base64,cmVm", detail: "high" });
   });
 

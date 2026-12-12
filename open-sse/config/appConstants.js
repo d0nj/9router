@@ -1,4 +1,4 @@
-import { platform, arch, hostname } from "os";
+import { platform, arch, hostname, release } from "os";
 import { PROVIDERS, PROVIDER_OAUTH } from "./providers.js";
 import { ANTIGRAVITY_IDE_USER_AGENT } from "../providers/shared.js";
 import { createRequire } from "module";
@@ -17,6 +17,52 @@ export const GEMINI_CLI_API_CLIENT = PROVIDERS["gemini-cli"]?.apiClient;
 
 // === Codex CLI === derived from registry codex.transport
 export const CODEX_CLI_VERSION = PROVIDERS["codex"]?.cliVersion;
+export const CODEX_ORIGINATOR = PROVIDER_OAUTH["codex"]?.extraParams?.originator || PROVIDER_OAUTH["codex"]?.legacy?.extraParams?.originator || "codex_cli_rs";
+
+const CODEX_OS_TYPES = {
+  darwin: "macOS",
+  win32: "Windows",
+  linux: "Linux",
+  freebsd: "FreeBSD",
+};
+
+function codexOsType(osPlatform) {
+  return CODEX_OS_TYPES[osPlatform] || osPlatform;
+}
+
+function codexArch(osArch) {
+  if (osArch === "x64") return "x86_64";
+  if (osArch === "ia32") return "x86";
+  return osArch;
+}
+
+function sanitizeCodexTerminalToken(value) {
+  return String(value).replace(/[^A-Za-z0-9\-_./]/g, "_");
+}
+
+function codexTerminalToken(env) {
+  const termProgram = env?.TERM_PROGRAM?.trim();
+  if (termProgram && termProgram.toLowerCase() !== "tmux") {
+    const version = env?.TERM_PROGRAM_VERSION?.trim();
+    return sanitizeCodexTerminalToken(version ? termProgram + "/" + version : termProgram);
+  }
+  if (env?.GHOSTTY_RESOURCES_DIR) return "Ghostty";
+  if (env?.WT_SESSION) return "WindowsTerminal";
+  const term = env?.TERM?.trim();
+  if (term) return sanitizeCodexTerminalToken(term);
+  return "unknown";
+}
+
+export function getCodexUserAgent(version = CODEX_CLI_VERSION, options = {}) {
+  const originator = options.originator || CODEX_ORIGINATOR;
+  if (!version) return originator;
+  const osType = codexOsType(options.platform || platform());
+  const osVersion = String(options.release ?? release() ?? "").trim();
+  const architecture = codexArch(options.arch || arch());
+  const terminal = codexTerminalToken(options.env || process.env);
+  const osLabel = osVersion ? osType + " " + osVersion : osType;
+  return originator + "/" + version + " (" + osLabel + "; " + architecture + ") " + terminal;
+}
 
 // Map Node arch to Gemini CLI arch string (x64/x86/arm64/...)
 function geminiCLIArch() {

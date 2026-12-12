@@ -26,7 +26,6 @@ import { withProviderThinking } from "open-sse/translator/concerns/thinkingUnifi
 import { resolveSessionIdentity } from "open-sse/utils/sessionManager.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken, persistCodexCredentials } from "../services/tokenRefresh.js";
-import { containsNonRetryableSharingCode } from "open-sse/shared/chatgptSharing.js";
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
@@ -431,9 +430,6 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       ? classifyClaudeError(result.status, result.error, result.response?.headers)
       : null;
     if (claudeError?.requestScoped) return result.response;
-    const sharingError = provider === "codex" && containsNonRetryableSharingCode(result.error || "");
-    if (sharingError) return result.response;
-
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;
     let resetsAtMs = result.resetsAtMs || claudeError?.resetsAtMs;

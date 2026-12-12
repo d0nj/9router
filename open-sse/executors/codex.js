@@ -14,7 +14,8 @@ import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
 import { readResponsesJsonChunk, ResponsesJsonIdleTimeoutError } from "../utils/responsesJsonIdleTimeout.js";
 import { errorResponse } from "../utils/error.js";
-import { containsNonRetryableSharingCode, isChatGPTSharingConnection } from "../shared/chatgptSharing.js";
+import { isChatGPTSharingConnection } from "../shared/chatgptSharing.js";
+import { CODEX_ORIGINATOR, getCodexUserAgent } from "../config/appConstants.js";
 
 // SSE error patterns inside 200-OK bodies. Some retry same account first; capacity rotates accounts.
 const CODEX_SSE_RETRY_PATTERNS = ["server_is_overloaded", "service_unavailable_error"];
@@ -244,7 +245,6 @@ function classifyCodexBootstrapFrame(frame) {
   const eventType = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() || payload?.type || "";
   const errorBody = extractCodexBootstrapErrorBody(payload, eventType);
   if (errorBody || eventType === "error" || eventType === "response.failed") {
-    if (containsNonRetryableSharingCode(frame)) return { kind: "terminal" };
     const matched = codexOverloadPattern(errorBody);
     if (matched) return { kind: "overload", matched, message: extractSseErrorMessage(frame, matched) };
     return { kind: "terminal" };
@@ -276,44 +276,32 @@ export class CodexExecutor extends BaseExecutor {
   }
 
   buildHeaders(credentials, stream = true, _url = null, model = null, body = null) {
-    const headers = super.buildHeaders(credentials, stream);
-    if (!isChatGPTSharingConnection(credentials)) {
-      const legacySessionId = credentials?.providerSessionId || body?.prompt_cache_key || resolveCacheSessionId(body || {}, credentials) || credentials?.connectionId || "default";
-      headers["session_id"] = legacySessionId;
-      if (!headers["originator"]) headers["originator"] = "codex_cli_rs";
-      if (this.config?.cliVersion) {
-        if (!headers["version"]) headers["version"] = this.config.cliVersion;
-        if (!headers["User-Agent"]) headers["User-Agent"] = "codex_cli_rs/" + this.config.cliVersion;
-      }
-      const legacyAccountId = credentials?.providerSpecificData?.workspaceId || credentials?.providerSpecificData?.chatgptAccountId || credentials?.providerSpecificData?.accountId;
-      if (typeof legacyAccountId === "string" && legacyAccountId && !headers["ChatGPT-Account-ID"]) {
-        headers["ChatGPT-Account-ID"] = legacyAccountId;
-      }
-      return headers;
+    if (isChatGPTSharingConnection(credentials)) {
+      throw new Error("Codex connection requires re-authentication");
     }
-    delete headers["originator"];
-    delete headers["Originator"];
-    delete headers["version"];
-    delete headers["Version"];
-    delete headers["User-Agent"];
-    delete headers["user-agent"];
-    delete headers["ChatGPT-Account-ID"];
-    delete headers["ChatGPT-Account-Id"];
-    delete headers["chatgpt-account-id"];
-    delete headers["session_id"];
-    delete headers["x-openai-internal-codex-responses-lite"];
-    const sessionId = credentials?.providerSessionId || body?.prompt_cache_key || resolveCacheSessionId(body || {}, credentials) || credentials?.connectionId || "default";
-    headers["session-id"] = sessionId;
-    headers["thread-id"] = sessionId;
-    headers["x-client-request-id"] = sessionId;
-    return headers;
+    const headers = super.buildHeaders(credentials, stream);
+    const legacySessionId = credentials?.providerSessionId || body?.prompt_cache_key || resolveCacheSessionId(body || {}, credentials) || credentials?.connectionId || "default";
+    const ordered = {};
+    ordered["originator"] = headers["originator"] || headers["Originator"] || CODEX_ORIGINATOR;
+    if (this.config?.cliVersion) ordered["User-Agent"] = getCodexUserAgent(this.config.cliVersion);
+    for (const key of Object.keys(headers)) {
+      if (key === "originator" || key === "Originator" || key === "User-Agent" || key === "user-agent") continue;
+      ordered[key] = headers[key];
+    }
+    ordered["session-id"] = legacySessionId;
+    ordered["thread-id"] = legacySessionId;
+    ordered["x-client-request-id"] = legacySessionId;
+    ordered["x-codex-window-id"] = legacySessionId + ":0";
+    ordered["x-codex-exclude"] = "tools,usage.attribution";
+    const legacyAccountId = credentials?.providerSpecificData?.workspaceId || credentials?.providerSpecificData?.chatgptAccountId || credentials?.providerSpecificData?.accountId;
+    if (typeof legacyAccountId === "string" && legacyAccountId) {
+      ordered["ChatGPT-Account-ID"] = legacyAccountId;
+    }
+    return ordered;
   }
 
   buildUrl(model, stream, urlIndex = 0, credentials = null) {
-    if (credentials && !isChatGPTSharingConnection(credentials)) {
-      return PROVIDER_OAUTH["codex"]?.legacy?.responsesUrl || super.buildUrl(model, stream, urlIndex, credentials);
-    }
-    return super.buildUrl(model, stream, urlIndex, credentials);
+    return PROVIDER_OAUTH["codex"]?.responsesUrl || super.buildUrl(model, stream, urlIndex, credentials);
   }
 
   async refreshCredentials(credentials, log) {
@@ -349,11 +337,11 @@ export class CodexExecutor extends BaseExecutor {
 
   async execute(args) {
     const psd = args.credentials?.providerSpecificData;
-    if (args.credentials && (args.credentials.reauthRequired === true || psd?.reauthRequired === true)) {
+    if (args.credentials && (args.credentials.reauthRequired === true || psd?.reauthRequired === true || isChatGPTSharingConnection(args.credentials))) {
       throw new Error("Codex connection requires re-authentication");
     }
     if (args.body?._compact || args.body?._isCompact || args.body?.compact === true) {
-      throw new Error("Compact requests are not supported for ChatGPT sign-in");
+      throw new Error("Compact requests are not supported for Codex");
     }
     if (args.providerSessionId && args.credentials) args.credentials.providerSessionId = args.providerSessionId;
     const imgCount = Array.isArray(args.body?.input) ? args.body.input.reduce((n, it) => n + (Array.isArray(it.content) ? it.content.filter(c => c.type === "image_url").length : 0), 0) : 0;
@@ -558,7 +546,7 @@ export class CodexExecutor extends BaseExecutor {
    */
   transformRequest(model, body, stream, credentials) {
     if (body._compact || body._isCompact || body.compact === true) {
-      throw new Error("Compact requests are not supported for ChatGPT sign-in");
+      throw new Error("Compact requests are not supported for Codex");
     }
     delete body._compact;
     delete body._isCompact;

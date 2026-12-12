@@ -5,7 +5,6 @@ import {
   refreshTokenByProvider,
 } from "./tokenRefresh.js";
 import { PROVIDER_OAUTH } from "../providers/index.js";
-import { isChatGPTSharingConnection } from "../shared/chatgptSharing.js";
 
 // Single source: codex.oauth.maxRefreshAgeMs (8 days) — proactive refresh window
 export const CODEX_MAX_REFRESH_AGE_MS = PROVIDER_OAUTH["codex"]?.maxRefreshAgeMs;
@@ -85,10 +84,8 @@ export function mergeRefreshedCredentials(provider, currentCredentials, refreshe
   const refreshToken = refreshedCredentials.refreshToken ?? currentCredentials?.refreshToken;
   if (refreshToken) next.refreshToken = refreshToken;
 
-  if (provider !== "codex" || !isChatGPTSharingConnection(currentCredentials)) {
-    const idToken = refreshedCredentials.idToken ?? currentCredentials?.idToken;
-    if (idToken) next.idToken = idToken;
-  }
+  const idToken = refreshedCredentials.idToken ?? currentCredentials?.idToken;
+  if (idToken) next.idToken = idToken;
 
   if (refreshedCredentials.expiresIn) {
     next.expiresIn = refreshedCredentials.expiresIn;
@@ -102,15 +99,7 @@ export function mergeRefreshedCredentials(provider, currentCredentials, refreshe
   if (provider === "codex") {
     const currentPs = currentCredentials?.providerSpecificData || {};
     const refreshedPs = refreshedCredentials.providerSpecificData || {};
-    const scopes = Array.isArray(refreshedCredentials.scopes)
-      ? refreshedCredentials.scopes
-      : Array.isArray(refreshedPs.scopes)
-        ? refreshedPs.scopes
-        : currentPs.scopes;
     const mergedPs = mergeProviderSpecificData(currentPs, refreshedPs);
-    if (currentPs.clientId) mergedPs.clientId = currentPs.clientId;
-    if (currentPs.authMethod) mergedPs.authMethod = currentPs.authMethod;
-    if (scopes !== undefined) mergedPs.scopes = scopes;
     mergedPs.reauthRequired = undefined;
     next.providerSpecificData = mergedPs;
   } else if (refreshedCredentials.providerSpecificData) {
@@ -148,8 +137,7 @@ function getRefreshLockKey(provider, credentials) {
     credentials?.name ||
     credentials?.refreshToken?.slice?.(-16) ||
     "default";
-  const clientId = credentials?.providerSpecificData?.clientId;
-  const baseKey = `${provider}:${stableId}:${clientId || ""}`;
+  const baseKey = `${provider}:${stableId}`;
   if (provider !== "codex" || !credentials?.refreshToken) return baseKey;
   const tokenFingerprint = createHash("sha256")
     .update(String(credentials.refreshToken))

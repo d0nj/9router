@@ -4,7 +4,6 @@ import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { dbg } from "../utils/debugLog.js";
 import { ANTHROPIC_API_VERSION, OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE } from "../providers/shared.js";
 import { resolveOpenAICompatibleApiType } from "../services/provider.js";
-import { containsNonRetryableSharingCode } from "../shared/chatgptSharing.js";
 
 /**
  * BaseExecutor - Base class for provider executors
@@ -176,13 +175,6 @@ export class BaseExecutor {
         let retryAllowed = this.beforeUpstreamRetry
           ? await this.beforeUpstreamRetry(response, { model, body, credentials, urlIndex, transformedBody })
           : true;
-        if (retryAllowed && this.provider === "codex" && response && !response.ok) {
-          try {
-            const errorText = await response.clone().text();
-            if (containsNonRetryableSharingCode(errorText)) retryAllowed = false;
-          } catch {}
-        }
-
         if (retryAllowed && await tryRetry(urlIndex, response.status, `status ${response.status}`, response)) {
           // A 502 from an edge is typically a poisoned keep-alive socket — retry fresh.
           if (response.status === HTTP_STATUS.BAD_GATEWAY) forceFreshSocketByUrl[urlIndex] = true;

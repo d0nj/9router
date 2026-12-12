@@ -84,7 +84,7 @@ describe("Codex usage lock recovery", () => {
     expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
   });
 
-  it("does not probe sharing locked connections on repeated calls", async () => {
+  it("does not probe old sharing row locked connections on repeated calls", async () => {
     const locked = lockedConnection({ providerSpecificData: { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" } });
     mocks.getProviderConnections.mockResolvedValue([locked]);
     mocks.getCodexUsage.mockRejectedValue(new Error("network down"));
@@ -108,7 +108,7 @@ describe("Codex usage lock recovery", () => {
     expect(mocks.getCodexUsage).not.toHaveBeenCalled();
   });
 
-  it("does not probe sharing connections during account selection", async () => {
+  it("does not probe old sharing rows during account selection", async () => {
     const locked = lockedConnection({ providerSpecificData: { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" } });
     mocks.getProviderConnections.mockResolvedValue([locked]);
     mocks.getCodexUsage.mockResolvedValue({ limitReached: false });

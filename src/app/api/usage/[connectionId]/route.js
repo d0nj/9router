@@ -147,7 +147,7 @@ export async function GET(request, { params }) {
     }
 
     if (connection.provider === "codex" && isChatGPTSharingConnection(connection)) {
-      return Response.json({ message: "Codex usage unavailable for ChatGPT sign-in" });
+      return Response.json({ message: "Codex usage unavailable; reconnect this connection" });
     }
 
     // Allow OAuth connections, plus whitelisted apikey providers (glm/minimax/kiro/...)

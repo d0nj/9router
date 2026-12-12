@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.setConfig({ testTimeout: 30000 });
 
-describe("ChatGPT sharing classification", () => {
+describe("old sharing row detector", () => {
   it("detects sharing connections by authMethod or clientId", async () => {
     const { isChatGPTSharingConnection, isLegacyCodexConnection } = await import("../../open-sse/shared/chatgptSharing.js");
     expect(isChatGPTSharingConnection({ provider: "codex", providerSpecificData: { authMethod: "chatgpt-token-sharing" } })).toBe(true);
@@ -16,80 +16,42 @@ describe("ChatGPT sharing classification", () => {
     expect(isLegacyCodexConnection({ provider: "codex", authType: "oauth", providerSpecificData: { clientId: "oaiapp_x" } })).toBe(false);
     expect(isLegacyCodexConnection({ provider: "claude", providerSpecificData: {} })).toBe(false);
   });
-
-  it("classifies every upstream non-retryable sharing code", async () => {
-    const { CHATGPT_NON_RETRYABLE_CODES, containsNonRetryableSharingCode } = await import("../../open-sse/shared/chatgptSharing.js");
-    expect(CHATGPT_NON_RETRYABLE_CODES).toHaveLength(8);
-    for (const code of CHATGPT_NON_RETRYABLE_CODES) {
-      expect(containsNonRetryableSharingCode(JSON.stringify({ error: { code } }))).toBe(true);
-    }
-    expect(containsNonRetryableSharingCode("rate limit exceeded")).toBe(false);
-    expect(containsNonRetryableSharingCode("")).toBe(false);
-    expect(containsNonRetryableSharingCode(null)).toBe(false);
-  });
 });
 
-describe("parseChatGPTModels", () => {
-  it("filters hidden and unsupported models and expands tier variants", async () => {
-    const { parseChatGPTModels } = await import("../../open-sse/shared/chatgptModels.js");
-    const models = parseChatGPTModels({
-      models: [
-        { slug: "gpt-6.2-sol", display_name: "GPT 6.2 Sol", visibility: "list", supported_in_api: true, context_window: 1050000, service_tiers: [{ id: "priority" }, { id: "ultrafast" }, { id: "flex" }] },
-        { slug: "gpt-6.2-astra", display_name: "GPT 6.2 Astra", visibility: "list", supported_in_api: true, service_tiers: [] },
-        { slug: "gpt-hidden", visibility: "hidden", supported_in_api: true },
-        { slug: "gpt-unsupported", visibility: "list", supported_in_api: false },
-        { display_name: "No slug", visibility: "list", supported_in_api: true },
-      ],
-    });
-    expect(models.map((m) => m.id)).toEqual(["gpt-6.2-sol", "gpt-6.2-sol-ultrafast", "gpt-6.2-sol-fast", "gpt-6.2-astra"]);
-    const fast = models.find((m) => m.id === "gpt-6.2-sol-fast");
-    expect(fast).toMatchObject({ upstreamModelId: "gpt-6.2-sol", serviceTier: "priority", service_tier: "priority" });
-    const ultrafast = models.find((m) => m.id === "gpt-6.2-sol-ultrafast");
-    expect(ultrafast).toMatchObject({ upstreamModelId: "gpt-6.2-sol", serviceTier: "ultrafast" });
-    expect(models[0]).toMatchObject({ id: "gpt-6.2-sol", name: "GPT 6.2 Sol", contextLength: 1050000 });
-  });
-
-  it("does not expand variants unless the tier is offered", async () => {
-    const { parseChatGPTModels } = await import("../../open-sse/shared/chatgptModels.js");
-    const models = parseChatGPTModels({ models: [{ slug: "gpt-6-luna", visibility: "list", supported_in_api: true, service_tiers: [{ id: "flex" }] }] });
-    expect(models.map((m) => m.id)).toEqual(["gpt-6-luna"]);
-  });
-
-  it("fallback catalog excludes gpt-5.5 and includes fast variants", async () => {
-    const { CHATGPT_FALLBACK_MODELS, CHATGPT_FALLBACK_MODEL_IDS } = await import("../../open-sse/shared/chatgptModels.js");
-    const ids = CHATGPT_FALLBACK_MODELS.map((m) => m.id);
-    expect(ids).toEqual(CHATGPT_FALLBACK_MODEL_IDS);
-    expect(ids).not.toContain("gpt-5.5");
-    expect(ids).not.toContain("gpt-5.5-fast");
-    expect(ids).toContain("gpt-6.2-sol-fast");
-    expect(ids).toContain("gpt-5.6-terra");
-  });
-});
-
-describe("CodexExecutor ChatGPT shape", () => {
+describe("CodexExecutor legacy shape", () => {
   const credentials = () => ({
     accessToken: "sharing-token",
     connectionId: "conn-1",
     providerSessionId: "session-abc",
-    providerSpecificData: { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing", workspaceId: "ws-1" },
+    providerSpecificData: { authMethod: "codex-legacy", workspaceId: "ws-1" },
   });
 
-  it("builds session headers from the request session and strips legacy identity headers", async () => {
+  it("builds legacy session headers in core order with the aligned fingerprint", async () => {
     const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
+    const { getCodexUserAgent } = await import("../../open-sse/config/appConstants.js");
     const executor = new CodexExecutor();
     const headers = executor.buildHeaders(credentials(), true, null, "gpt-6.2-sol", { input: [] });
+    expect(Object.keys(headers)).toEqual(["originator", "User-Agent", "Content-Type", "Authorization", "Accept", "session-id", "thread-id", "x-client-request-id", "x-codex-window-id", "x-codex-exclude", "ChatGPT-Account-ID"]);
+    expect(headers.originator).toBe("codex_cli_rs");
+    expect(headers["User-Agent"]).toBe(getCodexUserAgent());
     expect(headers.Authorization).toBe("Bearer sharing-token");
     expect(headers["session-id"]).toBe("session-abc");
     expect(headers["thread-id"]).toBe("session-abc");
     expect(headers["x-client-request-id"]).toBe("session-abc");
+    expect(headers["x-codex-window-id"]).toBe("session-abc:0");
+    expect(headers["x-codex-exclude"]).toBe("tools,usage.attribution");
     expect(headers["session_id"]).toBeUndefined();
-    expect(headers["originator"]).toBeUndefined();
-    expect(headers["User-Agent"]).toBeUndefined();
-    expect(headers["version"]).toBeUndefined();
-    expect(headers["ChatGPT-Account-ID"]).toBeUndefined();
-    expect(headers["x-openai-internal-codex-responses-lite"]).toBeUndefined();
+    expect(headers.version).toBeUndefined();
+    expect(headers["ChatGPT-Account-ID"]).toBe("ws-1");
   });
 
+  it("throws re-authentication for old sharing rows", async () => {
+    const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
+    const executor = new CodexExecutor();
+    const oldRow = { accessToken: "at", connectionId: "conn-1", providerSpecificData: { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" } };
+    expect(() => executor.buildHeaders(oldRow, true, null, "gpt-6.2-sol", { input: [] })).toThrow(/re-authentication/i);
+    await expect(executor.execute({ model: "gpt-6.2-sol", body: { input: [] }, stream: true, credentials: oldRow })).rejects.toThrow(/re-authentication/i);
+  });
   it("transforms body with store false, merged include, and prompt cache key from session", async () => {
     const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
     const executor = new CodexExecutor();
@@ -124,7 +86,7 @@ describe("CodexExecutor ChatGPT shape", () => {
   });
 });
 
-describe("legacy consumers refuse sharing credentials", () => {
+describe("legacy consumers refuse old sharing rows", () => {
   const originalFetch = global.fetch;
   beforeEach(() => { vi.resetModules(); });
   afterEach(() => { global.fetch = originalFetch; });
@@ -134,7 +96,7 @@ describe("legacy consumers refuse sharing credentials", () => {
     global.fetch = fetchMock;
     const { getCodexUsage } = await import("../../open-sse/services/usage/codex.js");
     const result = await getCodexUsage("token", null, { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" });
-    expect(result).toEqual({ message: "Codex usage unavailable for ChatGPT sign-in" });
+    expect(result).toEqual({ message: "Codex usage unavailable; reconnect this connection" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -144,7 +106,7 @@ describe("legacy consumers refuse sharing credentials", () => {
     const { getCodexRateLimitResetCredits } = await import("../../open-sse/services/usage/codex.js");
     await expect(
       getCodexRateLimitResetCredits("token", null, { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" }),
-    ).rejects.toThrow("Codex usage unavailable for ChatGPT sign-in");
+    ).rejects.toThrow("Codex usage unavailable; reconnect this connection");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -154,7 +116,7 @@ describe("legacy consumers refuse sharing credentials", () => {
     const { consumeCodexRateLimitResetCredit } = await import("../../open-sse/services/usage/codex.js");
     await expect(
       consumeCodexRateLimitResetCredit("token", "redeem-1", null, { clientId: "oaiapp_x", authMethod: "chatgpt-token-sharing" }),
-    ).rejects.toThrow("Codex usage unavailable for ChatGPT sign-in");
+    ).rejects.toThrow("Codex usage unavailable; reconnect this connection");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -170,7 +132,7 @@ describe("legacy consumers refuse sharing credentials", () => {
     });
     expect(result.success).toBe(false);
     const text = await result.response.text();
-    expect(text).toContain("ChatGPT sign-in");
+    expect(text).toContain("re-authentication");
   });
 
   it("image adapter cannot use sharing credentials", async () => {

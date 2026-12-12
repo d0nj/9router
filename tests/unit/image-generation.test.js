@@ -351,7 +351,7 @@ describe("handleImageGenerationCore", () => {
 
     expect(result.success).toBe(true);
     expect(global.fetch).toHaveBeenCalledWith(
-      "https://api.openai.com/v1/responses",
+      "https://chatgpt.com/backend-api/codex/responses",
       expect.objectContaining({
         method: "POST",
         headers: expect.objectContaining({
